@@ -45,7 +45,7 @@ npm run typecheck
 - **YouTube integration**: Load YouTube videos for annotation (supports `youtube.com/watch?v=`, `youtu.be/`, `youtube.com/shorts/`, bare video IDs, and URLs with playlist parameters)
 - **Playback controls**: Play, Pause, Stop with spacebar shortcut
 - **Playback speed**: 0.5x, 0.75x, 1x, 1.25x, 1.5x, 2x (also synced to video and YouTube player)
-- **Time selection**: Click and drag to select audio regions
+- **Navigation & selection**: drag on the waveform or empty segment space to pan the view left/right; Shift+drag to select a time range; click to move the cursor. While playing, the view follows the playhead unless you pan away (it resumes when the playhead comes back into view or after a click)
 - **Cut / Copy / Paste / Duplicate / Delete**: Full clipboard operations on audio segments
 - **Export audio**: Export selection or full file as WAV or MP3, with optional resampling and mono mixdown
 - **Concatenation**: Append audio files end-to-end

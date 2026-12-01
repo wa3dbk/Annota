@@ -1568,3 +1568,14 @@ html, body {
   margin: 0;
   accent-color: var(--accent);
 }
+
+/* Drag-to-pan on the waveform / empty segment space */
+#cursor-canvas,
+#segment-canvas {
+  cursor: grab;
+}
+body.panning,
+body.panning * {
+  cursor: grabbing !important;
+  user-select: none;
+}

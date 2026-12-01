@@ -389,7 +389,7 @@ export class SegmentTrack {
     } else if (hit.segment) {
       this.canvas.style.cursor = 'pointer';
     } else {
-      this.canvas.style.cursor = 'crosshair';
+      this.canvas.style.cursor = 'grab';
     }
   }
 

@@ -296,7 +296,7 @@ function startAnimLoop(): void {
       selectionManager.setCursor(t);
       selectionManager.drawCursor();
       updateToolbarTime(t);
-      viewport.scrollToTime(t);
+      followPlayhead(t);
       timeRuler.draw();
       if (viewMode === 'waveform') waveformRenderer.draw();
       else spectrogramRenderer.draw();
@@ -346,7 +346,7 @@ function ytAnimTick(): void {
   updateToolbarTime(t);
 
   if (isPlaying) {
-    viewport.scrollToTime(t);
+    followPlayhead(t);
   }
 
   timeRuler.draw();
@@ -3455,16 +3455,47 @@ dom.trackContainer.addEventListener('mousedown', (e) => {
 });
 
 /** Move the cursor / start a time-range drag (waveform and empty segment space). */
+// ===== Pointer on the timeline (waveform and empty segment space) =====
+// Plain drag pans the view ("grab"); Shift+drag selects a time range; a plain
+// click (no movement) moves the cursor / seeks.
+const PAN_THRESHOLD_PX = 3;
+let panState: { startX: number; startScroll: number; moved: boolean; clickTime: number } | null = null;
+// While playing, the view follows the playhead unless the user panned away;
+// it resumes once the playhead is back in view (or after a click/seek).
+let followPlayheadEnabled = true;
+
+function followPlayhead(t: number): void {
+  if (panState?.moved) return;
+  if (!followPlayheadEnabled && t >= viewport.scrollTime && t <= viewport.visibleEndTime) {
+    followPlayheadEnabled = true;
+  }
+  if (followPlayheadEnabled) viewport.scrollToTime(t);
+}
+
 function beginTimeSelection(e: MouseEvent): void {
   const rect = dom.trackContainer.getBoundingClientRect();
+  if (!e.shiftKey) {
+    panState = {
+      startX: e.clientX,
+      startScroll: viewport.scrollSamples,
+      moved: false,
+      clickTime: viewport.pixelToTime(e.clientX - rect.left),
+    };
+    return;
+  }
   selectionManager.onMouseDown(e, rect);
-
   if (snapEnabled) {
     selectionManager.cursorTime = snapTime(selectionManager.cursorTime);
     selectionManager.selectionStart = selectionManager.cursorTime;
     selectionManager.selectionEnd = selectionManager.cursorTime;
   }
+  seekToCursor();
+  redrawAll();
+}
 
+/** Move playback (audio, extra tracks, video, YouTube) to the cursor. */
+function seekToCursor(): void {
+  followPlayheadEnabled = true;
   if (isYouTubeMode && youtubePlayer && youtubePlayer.seekTo) {
     youtubePlayer.seekTo(selectionManager.cursorTime, true);
   } else if (audioEngine.isPlaying) {
@@ -3474,11 +3505,40 @@ function beginTimeSelection(e: MouseEvent): void {
   if (hasVideoSource && dom.videoElement.readyState >= 2) {
     dom.videoElement.currentTime = selectionManager.cursorTime;
   }
+}
+
+function onPanMove(e: MouseEvent): void {
+  if (!panState) return;
+  const dx = e.clientX - panState.startX;
+  if (!panState.moved) {
+    if (Math.abs(dx) < PAN_THRESHOLD_PX) return;
+    panState.moved = true;
+    document.body.classList.add('panning');
+  }
+  viewport.setScrollSamples(panState.startScroll - dx * viewport.samplesPerPixel);
+  redrawAll();
+}
+
+function onPanEnd(): void {
+  if (!panState) return;
+  const { moved, clickTime } = panState;
+  panState = null;
+  document.body.classList.remove('panning');
+  if (!moved) {
+    // Plain click: move the cursor there and drop any time selection
+    selectionManager.setCursor(snapTime(clickTime));
+    selectionManager.clearSelection();
+    seekToCursor();
+  } else if (audioEngine.isPlaying || isYouTubeMode) {
+    const t = selectionManager.cursorTime;
+    if (t < viewport.scrollTime || t > viewport.visibleEndTime) followPlayheadEnabled = false;
+  }
   redrawAll();
 }
 
 document.addEventListener('mousemove', (e) => {
   if (!isLoaded) return;
+  if (panState) onPanMove(e);
   if (selectionManager._isDragging) {
     const rect = dom.trackContainer.getBoundingClientRect();
     selectionManager.onMouseMove(e, rect);
@@ -3498,6 +3558,7 @@ document.addEventListener('mousemove', (e) => {
 
 document.addEventListener('mouseup', (e) => {
   if (!isLoaded) return;
+  if (panState) onPanEnd();
   if (selectionManager._isDragging) {
     const rect = dom.trackContainer.getBoundingClientRect();
     selectionManager.onMouseUp(e, rect);
