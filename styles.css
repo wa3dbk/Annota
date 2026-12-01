@@ -1437,3 +1437,99 @@ html, body {
   font-weight: 500;
   color: var(--accent);
 }
+
+/* ===== Open Transcript (STM) Dialog ===== */
+.stm-open-dialog {
+  width: min(620px, 92vw);
+}
+.stm-hint {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.stm-warn {
+  color: var(--danger);
+}
+.stm-search {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+.stm-search:focus {
+  border-color: var(--accent);
+}
+.stm-file-list {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.stm-file-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-light);
+  cursor: pointer;
+  font-size: 12px;
+}
+.stm-file-row:last-child {
+  border-bottom: none;
+}
+.stm-file-row:hover {
+  background: var(--bg-hover);
+}
+.stm-file-row.selected {
+  background: var(--accent-light);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.stm-file-id {
+  font-family: var(--font-mono);
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stm-file-meta {
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.stm-file-audio {
+  color: var(--accent);
+}
+.stm-more {
+  padding: 6px 12px;
+}
+.stm-audio-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.stm-audio-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.stm-audio-label {
+  font-weight: 600;
+}
+.stm-audio-name {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stm-audio-missing {
+  color: var(--text-dim);
+  font-family: inherit;
+}
+.btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

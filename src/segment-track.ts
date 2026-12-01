@@ -5,6 +5,10 @@ import { setupHiDPICanvas, uniqueId } from './utils';
 import { Viewport } from './viewport';
 import { SpeakerManager } from './speaker-manager';
 import type { Segment, ThemeColors, CategoryDefinition } from './types';
+import {
+  serializeStm, sanitizeToken, defaultSpeakerFor, DEFAULT_CHANNEL,
+} from './formats/stm';
+import type { StmSegment } from './formats/stm';
 
 interface HitResult {
   segment: Segment | null;
@@ -151,7 +155,9 @@ export class SegmentTrack {
       end: cursorTime,
       text: seg.text,
       speakerId: seg.speakerId,
-      category: seg.category
+      category: seg.category,
+      channel: seg.channel,
+      label: seg.label
     };
     const rightSeg: Segment = {
       id: uniqueId('seg'),
@@ -159,7 +165,9 @@ export class SegmentTrack {
       end: seg.end,
       text: '',
       speakerId: seg.speakerId,
-      category: seg.category
+      category: seg.category,
+      channel: seg.channel,
+      label: seg.label
     };
 
     const idx = this.segments.indexOf(seg);
@@ -181,7 +189,9 @@ export class SegmentTrack {
       end: Math.max(seg1.end, seg2.end),
       text: [seg1.text, seg2.text].filter(t => t).join(' '),
       speakerId: seg1.speakerId,
-      category: seg1.category
+      category: seg1.category,
+      channel: seg1.channel,
+      label: seg1.label
     };
 
     this.segments = this.segments.filter(s => s.id !== id1 && s.id !== id2);
@@ -570,9 +580,13 @@ export class SegmentTrack {
   }
 
   exportJSON(): string {
-    return JSON.stringify(this.segments.map(s => ({
+    const sorted = [...this.segments].sort((a, b) => a.start - b.start);
+    return JSON.stringify(sorted.map(s => ({
       start: s.start, end: s.end, text: s.text,
-      speakerId: s.speakerId, category: s.category
+      speaker: s.speakerId ? this.speakerManager.getSpeakerById(s.speakerId)?.name ?? null : null,
+      channel: s.channel ?? null,
+      label: s.label ?? null,
+      category: s.category
     })), null, 2);
   }
 
@@ -595,14 +609,45 @@ export class SegmentTrack {
     return 'WEBVTT\n\n' + cues.join('\n\n');
   }
 
-  exportSTM(filename: string = 'audio'): string {
-    const sorted = [...this.segments].sort((a, b) => a.start - b.start);
-    return sorted.map(s => {
-      const speaker = s.speakerId
-        ? this.speakerManager.getSpeakerName(s.speakerId)
-        : 'unknown';
-      return `${filename} 1 ${speaker} ${s.start.toFixed(2)} ${s.end.toFixed(2)} ${s.text}`;
-    }).join('\n');
+  /**
+   * Segments as STM records. Missing metadata gets defaults:
+   * channel "1", speaker "<fileId>_spk1", no label.
+   */
+  toStmSegments(fileId: string): StmSegment[] {
+    const fallbackSpk = defaultSpeakerFor(fileId);
+    return this.segments.map(s => {
+      const spk = s.speakerId ? this.speakerManager.getSpeakerById(s.speakerId) : undefined;
+      return {
+        fileId,
+        channel: sanitizeToken(s.channel ?? '', DEFAULT_CHANNEL),
+        speaker: spk ? sanitizeToken(spk.name, fallbackSpk) : fallbackSpk,
+        start: s.start,
+        end: s.end,
+        label: s.label ?? null,
+        text: s.text,
+      };
+    });
+  }
+
+  exportSTM(fileId: string = 'audio', precision: number = 2): string {
+    return serializeStm(this.toStmSegments(fileId), precision);
+  }
+
+  /** Replace all segments and speakers with the given STM records. */
+  importStm(records: StmSegment[]): void {
+    this.speakerManager.clear();
+    this.segments = records.map(r => ({
+      id: uniqueId('seg'),
+      start: r.start,
+      end: r.end,
+      text: r.text,
+      speakerId: this.speakerManager.getOrAddByName(r.speaker).id,
+      category: 'speech',
+      channel: r.channel,
+      label: r.label,
+    }));
+    this.selectedSegmentId = null;
+    this.selectedSegmentIds.clear();
   }
 
   exportTSV(columns: string[]): string {
@@ -678,14 +723,24 @@ ${annotations.join('\n')}
   importJSON(text: string): void {
     const arr = JSON.parse(text);
     if (!Array.isArray(arr)) throw new Error('Expected array');
-    this.segments = arr.map((item: Record<string, unknown>) => ({
-      id: uniqueId('seg'),
-      start: (item.start as number) || 0,
-      end: (item.end as number) || (item.start as number) || 0,
-      text: (item.text as string) || '',
-      speakerId: (item.speakerId as string) || null,
-      category: (item.category as string) || 'speech'
-    }));
+    this.segments = arr.map((item: Record<string, unknown>) => {
+      // "speaker" (name) is what exportJSON writes; "speakerId" is the legacy field
+      let speakerId = (item.speakerId as string) || null;
+      if (typeof item.speaker === 'string' && item.speaker) {
+        speakerId = this.speakerManager.getOrAddByName(item.speaker).id;
+      }
+      const seg: Segment = {
+        id: uniqueId('seg'),
+        start: (item.start as number) || 0,
+        end: (item.end as number) || (item.start as number) || 0,
+        text: (item.text as string) || '',
+        speakerId,
+        category: (item.category as string) || 'speech'
+      };
+      if (item.channel != null) seg.channel = String(item.channel);
+      if (typeof item.label === 'string') seg.label = item.label;
+      return seg;
+    });
     this.selectedSegmentId = null;
     this.selectedSegmentIds.clear();
   }

@@ -92,6 +92,8 @@ npm run typecheck
 - **Drag & resize**: Move segments or resize region edges (clamped to audio duration)
 - **Export formats**: Audacity .txt, JSON, SRT, WebVTT, STM, TSV, ELAN XML (7 formats)
 - **Import formats**: Audacity .txt, JSON, SRT, WebVTT (auto-detected)
+- **STM transcripts** (File → Open Transcript): open a NIST STM, pick the file id (searchable list for multi-file STMs) and its audio (`<fileId>.wav/.mp3/...` is matched automatically when selected or dropped together with the STM). Channel, speaker and label (`<o,f0,male>`) are kept per segment. Export as a standalone STM, or **STM → source** to write the edited file id back into the original STM with every other line unchanged. Defaults when missing: channel `1`, speaker `<fileId>_spk1`. Round-trip check: `npm run test:stm -- file.stm`
+- **Session files** (File → Save Session, Ctrl+Shift+S / File → Open Session): a small `<fileId>.annota.json` with segments, speakers (ids, names, colors), channel/label metadata, and references to the audio and source STM — no audio inside. Reopen it together with the audio (or the audio is asked for; name and duration are checked). After reopening, **STM → source** asks for the current source STM, so edits made to other file ids in the meantime are not overwritten. Check: `npm run test:session -- file.stm`
 - **TSV column picker**: Choose which columns to include in TSV export (start, end, speaker, text, category, duration)
 
 ### Channel Operations
@@ -114,8 +116,8 @@ npm run typecheck
 - **Mixdown export**: Mix all unmuted tracks to a single WAV file
 
 ### Project Management
-- **Save/Load projects**: Persist full project state (audio + segments + speakers + viewport) via IndexedDB
-- **Auto-save**: Automatic background saves every 30 seconds
+- **Save/Load projects**: Persist full project state (audio + extra tracks + segments + speakers + viewport + open transcript) via IndexedDB
+- **Auto-save**: Background save every 30 seconds when something changed (File → Open Project → [Auto-save])
 - **Undo/Redo**: Up to 30 levels of undo history for destructive operations
 - **Migration**: Automatically migrates old label-based projects to the new segment system
 

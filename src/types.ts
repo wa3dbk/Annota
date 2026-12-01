@@ -1,5 +1,7 @@
 // ===== Shared Type Definitions =====
 
+import type { StmDocument } from './formats/stm';
+
 // Serialized audio data (for clipboard, undo, project save — no AudioContext needed)
 export interface SerializedAudioBuffer {
   sampleRate: number;
@@ -27,6 +29,22 @@ export interface Segment {
   text: string;
   speakerId: string | null;
   category: string;
+  channel?: string;          // STM channel id ("1", "2", ...); default "1" on export
+  label?: string | null;     // STM label without brackets, e.g. "o,f0,male"
+}
+
+// Transcript file the current segments were opened from (enables STM write-back)
+export interface TranscriptSource {
+  format: 'stm';
+  sourceName: string;        // e.g. "correct_snrp.stm"
+  fileId: string;            // the file id being edited
+  timePrecision: number;     // decimals for times on export
+  /**
+   * Parsed source STM (other file ids kept verbatim). Null after reopening a
+   * session file: write-back then asks for the current source STM, so edits
+   * made to other file ids since are not overwritten with a stale copy.
+   */
+  doc: StmDocument | null;
 }
 
 // Speaker identity
@@ -86,6 +104,8 @@ export interface ProjectSaveData {
   viewMode: string;
   audio: SerializedAudioBuffer | null;
   extraTracks: SerializedTrack[];
+  transcriptSource?: TranscriptSource | null;
+  currentAudioName?: string | null;
 }
 
 export interface SerializedTrack {

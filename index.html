@@ -133,7 +133,7 @@
         </div>
         <div class="track-canvas-container" id="segment-container">
           <canvas id="segment-canvas"></canvas>
-          <input type="text" id="segment-editor" class="segment-editor" style="display:none" />
+          <input type="text" id="segment-editor" class="segment-editor" dir="auto" style="display:none" />
         </div>
       </div>
     </div>
@@ -158,6 +158,9 @@
   <input type="file" id="add-track-input" accept="audio/*" style="display:none">
   <input type="file" id="concat-input" accept="audio/*" style="display:none">
   <input type="file" id="segment-file-input" accept=".txt,.json,.srt,.vtt,.xml,.tsv,.stm" style="display:none">
+  <input type="file" id="transcript-file-input" accept=".stm,audio/*,.wav,.mp3,.flac,.ogg,.m4a" multiple style="display:none">
+  <input type="file" id="session-file-input" accept=".json,audio/*,.wav,.mp3,.flac,.ogg,.m4a" multiple style="display:none">
+  <input type="file" id="stm-source-input" accept=".stm" style="display:none">
   <input type="file" id="project-file-input" accept=".json" style="display:none">
 
   <!-- Export segments dialog -->
@@ -174,7 +177,9 @@
           <button class="export-fmt-btn" data-fmt="audacity">Audacity</button>
           <button class="export-fmt-btn" data-fmt="json">JSON</button>
           <button class="export-fmt-btn" data-fmt="elan">ELAN</button>
+          <button class="export-fmt-btn" data-fmt="stm-merge" id="export-fmt-stm-merge" style="display:none" title="Write this file id back into the STM it was opened from; all other lines unchanged">STM → source</button>
         </div>
+        <p id="export-stm-hint" class="tsv-hint" style="display:none"></p>
         <div id="tsv-columns-panel" class="tsv-columns-panel">
           <div class="tsv-columns-label">TSV Columns</div>
           <div class="tsv-columns-checks">
@@ -466,6 +471,7 @@
         <div class="shortcut-row"><span class="shortcut-key">Space</span><span>Play / Pause</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+O</span><span>Open audio file</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+S</span><span>Save project</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">Ctrl+Shift+S</span><span>Save session (JSON)</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+Z</span><span>Undo</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+Shift+Z</span><span>Redo</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+X</span><span>Cut selection</span></div>

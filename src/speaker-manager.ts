@@ -60,6 +60,28 @@ export class SpeakerManager {
     }
   }
 
+  /** Replace all speakers (e.g. from a saved project or session), keeping ids and colors. */
+  setSpeakers(list: Speaker[]): void {
+    this.speakers = list.map(s => ({ ...s }));
+    this._colorIndex = this.speakers.length;
+    this._notify();
+  }
+
+  clear(): void {
+    this.speakers = [];
+    this._colorIndex = 0;
+    this._notify();
+  }
+
+  findByName(name: string): Speaker | undefined {
+    return this.speakers.find(s => s.name === name);
+  }
+
+  /** Existing speaker with this name, or a new one. */
+  getOrAddByName(name: string): Speaker {
+    return this.findByName(name) ?? this.addSpeaker(name);
+  }
+
   getSpeakerById(id: string): Speaker | undefined {
     return this.speakers.find(s => s.id === id);
   }

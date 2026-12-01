@@ -25,6 +25,11 @@ export interface DOMRefs {
   addTrackInput: HTMLInputElement;
   concatInput: HTMLInputElement;
   segmentFileInput: HTMLInputElement;
+  transcriptFileInput: HTMLInputElement;
+  sessionFileInput: HTMLInputElement;
+  stmSourceInput: HTMLInputElement;
+  exportFmtStmMerge: HTMLButtonElement;
+  exportStmHint: HTMLElement;
   projectFileInput: HTMLInputElement;
   dropZone: HTMLElement;
 
@@ -196,6 +201,11 @@ export function getDOMRefs(): DOMRefs {
     addTrackInput: $('#add-track-input') as HTMLInputElement,
     concatInput: $('#concat-input') as HTMLInputElement,
     segmentFileInput: $('#segment-file-input') as HTMLInputElement,
+    transcriptFileInput: $('#transcript-file-input') as HTMLInputElement,
+    sessionFileInput: $('#session-file-input') as HTMLInputElement,
+    stmSourceInput: $('#stm-source-input') as HTMLInputElement,
+    exportFmtStmMerge: $('#export-fmt-stm-merge') as HTMLButtonElement,
+    exportStmHint: $('#export-stm-hint') as HTMLElement,
     projectFileInput: $('#project-file-input') as HTMLInputElement,
     dropZone: $('#drop-zone') as HTMLElement,
 

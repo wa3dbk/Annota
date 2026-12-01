@@ -28,9 +28,15 @@ import { ContextMenu } from '../ui/context-menu';
 import { MenuBar } from '../ui/menu-bar';
 import { ThemeManager } from '../ui/theme';
 import { AnalysisPanel } from '../ui/analysis-panel';
+import { showStmOpenDialog, audioBaseName } from '../ui/stm-open-dialog';
+import { parseStm, summarizeStm, segmentsForFile, mergeIntoStm, looksLikeStm } from '../formats/stm';
+import {
+  buildSession, serializeSession, parseSession, isSessionJson,
+  sessionSegmentsToSegments, expectedAudioBase,
+} from '../formats/session';
 import { getDOMRefs } from './dom-refs';
 import type { DOMRefs } from './dom-refs';
-import type { EQBand, ViewMode, Segment, MenuItem, VideoDisplayMode } from '../types';
+import type { EQBand, ViewMode, Segment, MenuItem, VideoDisplayMode, TranscriptSource, ProjectSaveData, SerializedAudioBuffer, SerializedTrack } from '../types';
 
 // ===== DOM Elements =====
 const dom = getDOMRefs();
@@ -82,6 +88,11 @@ let mainTrackSolo = false;
 let _fadeType: string = 'in';
 let _noiseProfile: Float32Array | null = null;
 let _eqBands: EQBand[] = ParametricEQ.defaultBands();
+
+// Transcript the segments came from (STM write-back) and the loaded audio's file name
+let transcriptSource: TranscriptSource | null = null;
+let currentAudioName: string | null = null;
+let currentSessionName: string | null = null;  // last session file opened/saved
 
 // Video state
 let videoDisplayMode: VideoDisplayMode = 'floating';
@@ -459,7 +470,7 @@ function restoreFromSnapshot(snapshot: any): void {
 undoManager.onChange(() => updateUndoButtons());
 
 // ===== File Loading =====
-async function loadAudioFile(file: File): Promise<void> {
+async function loadAudioFile(file: File): Promise<boolean> {
   showLoading('Decoding audio...');
   dom.dropZone.classList.add('hidden');
   cleanupYouTubePlayer();
@@ -467,16 +478,197 @@ async function loadAudioFile(file: File): Promise<void> {
 
   try {
     await audioEngine.loadFile(file);
+    currentAudioName = file.name;
     onBufferReady();
     hideLoading();
     await computeSpectrogram();
+    return true;
   } catch (err: any) {
     hideLoading();
     dom.dropZone.classList.remove('hidden');
     console.error('Failed to load audio:', err);
     alert('Failed to load audio file: ' + err.message);
+    return false;
   }
 }
+
+// ===== Open Transcript (STM + audio) =====
+const AUDIO_EXT_RE = /\.(wav|mp3|ogg|flac|m4a|aac|webm|opus)$/i;
+
+/**
+ * Open an STM transcript, possibly together with audio files. Multi-file STMs
+ * prompt for the file id; audio named "<fileId>.<ext>" is matched automatically.
+ */
+async function openTranscriptFiles(files: File[]): Promise<void> {
+  const stmFile = files.find(f => /\.stm$/i.test(f.name));
+  if (!stmFile) { alert('No .stm file selected.'); return; }
+  const audioCandidates = files.filter(f => f !== stmFile && (f.type.startsWith('audio/') || AUDIO_EXT_RE.test(f.name)));
+
+  let doc;
+  try {
+    doc = parseStm(await stmFile.text());
+  } catch (err: any) {
+    alert('Failed to read STM: ' + err.message);
+    return;
+  }
+  const summaries = summarizeStm(doc);
+  if (summaries.length === 0) { alert(`No segments found in ${stmFile.name}.`); return; }
+  if (doc.badLines.length) {
+    const shown = doc.badLines.slice(0, 10).join(', ') + (doc.badLines.length > 10 ? ', …' : '');
+    alert(`${doc.badLines.length} line(s) in ${stmFile.name} could not be parsed and were skipped (they are kept as-is when writing back): line ${shown}`);
+  }
+
+  const choice = await showStmOpenDialog({
+    sourceName: stmFile.name,
+    files: summaries,
+    audioCandidates,
+    currentAudioName: isLoaded ? currentAudioName : null,
+  });
+  if (!choice) return;
+
+  if (choice.audio) {
+    if (!(await loadAudioFile(choice.audio))) return;  // load clears undo history
+  } else {
+    captureUndoState('Open transcript');
+  }
+
+  const records = segmentsForFile(doc, choice.fileId);
+  segmentTrack.importStm(records);
+  transcriptSource = { format: 'stm', sourceName: stmFile.name, fileId: choice.fileId, timePrecision: doc.timePrecision, doc };
+  currentSessionName = null;
+  speakerManager.enabled = true;
+  updateSpeakerPills();
+  redrawAll();
+
+  const beyond = records.filter(r => r.end > viewport.duration + 0.01).length;
+  if (beyond) {
+    alert(`${beyond} segment(s) of ${choice.fileId} end after the audio (${viewport.duration.toFixed(2)}s). Is this the right audio file?`);
+  }
+}
+
+dom.transcriptFileInput.addEventListener('change', () => {
+  const files = [...(dom.transcriptFileInput.files ?? [])];
+  dom.transcriptFileInput.value = '';
+  if (files.length) openTranscriptFiles(files);
+});
+
+// ===== Session files (JSON, no audio) =====
+function isAudioFile(f: File): boolean {
+  return f.type.startsWith('audio/') || AUDIO_EXT_RE.test(f.name);
+}
+
+function saveSession(): void {
+  if (!isLoaded || !audioEngine.audioBuffer) { alert('Load audio first: a session belongs to an audio file.'); return; }
+  const orig = audioEngine.originalBuffer;
+  if (orig && orig.length !== audioEngine.audioBuffer.length) {
+    if (!confirm('The audio was edited (its length changed). A session file does not contain audio, so segment times will not line up with the original file. Export the edited audio too. Save the session anyway?')) return;
+  }
+  const session = buildSession({
+    audio: {
+      name: currentAudioName ?? '',
+      duration: audioEngine.duration,
+      sampleRate: audioEngine.sampleRate,
+      channels: audioEngine.channels,
+    },
+    transcript: transcriptSource ? {
+      format: 'stm',
+      sourceName: transcriptSource.sourceName,
+      fileId: transcriptSource.fileId,
+      timePrecision: transcriptSource.timePrecision,
+    } : null,
+    speakersEnabled: speakerManager.enabled,
+    speakers: speakerManager.speakers,
+    segments: segmentTrack.segments,
+    view: { cursorTime: selectionManager.cursorTime },
+  });
+  const name = currentSessionName ?? `${stmFileId()}.annota.json`;
+  downloadBlob(new Blob([serializeSession(session)], { type: 'application/json' }), name);
+  currentSessionName = name;
+}
+
+/**
+ * Open a session file, optionally with audio files selected/dropped alongside.
+ * The audio is matched by name; otherwise the user is asked for it.
+ */
+async function openSessionFiles(files: File[]): Promise<void> {
+  const sessionFile = files.find(f => /\.json$/i.test(f.name));
+  if (!sessionFile) { alert('No session (.json) file selected.'); return; }
+
+  let session;
+  try {
+    session = parseSession(await sessionFile.text());
+  } catch (err: any) {
+    alert(err.message);
+    return;
+  }
+
+  const base = expectedAudioBase(session);
+  const audioCandidates = files.filter(isAudioFile);
+  const savedName = session.audio?.name || null;
+  const matchesSession = (name: string) => name === savedName || (base !== null && audioBaseName(name) === base);
+
+  let audio: File | null;  // null = keep the audio already loaded
+  const exact = audioCandidates.find(f => f.name === savedName) ?? audioCandidates.find(f => matchesSession(f.name));
+  if (exact) {
+    audio = exact;
+  } else if (isLoaded && currentAudioName && matchesSession(currentAudioName)) {
+    audio = null;
+  } else {
+    const channels = [...new Set(session.segments.map(s => s.channel ?? '1'))];
+    const choice = await showStmOpenDialog({
+      title: 'Open Session',
+      sourceName: sessionFile.name,
+      files: [{
+        fileId: base ?? audioBaseName(sessionFile.name),
+        segments: session.segments.length,
+        channels: channels.length ? channels : ['1'],
+        speakers: session.speakers.map(s => s.name),
+        lastEnd: session.segments.reduce((m, s) => Math.max(m, s.end), 0),
+      }],
+      audioCandidates,
+      currentAudioName: isLoaded ? currentAudioName : null,
+    });
+    if (!choice) return;
+    audio = choice.audio;
+  }
+
+  if (audio) {
+    if (!(await loadAudioFile(audio))) return;
+  } else {
+    captureUndoState('Open session');
+  }
+
+  speakerManager.setSpeakers(session.speakers);
+  speakerManager.enabled = session.speakersEnabled;
+  segmentTrack.segments = sessionSegmentsToSegments(session, () => uniqueId('seg'));
+  segmentTrack.selectedSegmentId = null;
+  segmentTrack.selectedSegmentIds.clear();
+
+  const t = session.transcript;
+  if (t) {
+    // Keep the parsed source only if it is the same STM already open in this tab
+    const sameDoc = transcriptSource && transcriptSource.sourceName === t.sourceName ? transcriptSource.doc : null;
+    transcriptSource = { format: 'stm', sourceName: t.sourceName, fileId: t.fileId, timePrecision: t.timePrecision, doc: sameDoc };
+  } else {
+    transcriptSource = null;
+  }
+  currentSessionName = sessionFile.name;
+
+  if (session.view?.cursorTime != null) selectionManager.setCursor(session.view.cursorTime);
+  updateSpeakerPills();
+  redrawAll();
+
+  const want = session.audio?.duration ?? 0;
+  if (want > 0 && Math.abs(viewport.duration - want) > 0.5) {
+    alert(`The session was saved with ${want.toFixed(2)}s of audio, but the loaded audio is ${viewport.duration.toFixed(2)}s. Is this the right file?`);
+  }
+}
+
+dom.sessionFileInput.addEventListener('change', () => {
+  const files = [...(dom.sessionFileInput.files ?? [])];
+  dom.sessionFileInput.value = '';
+  if (files.length) openSessionFiles(files);
+});
 
 function onBufferReady(): void {
   viewport.setAudioParams(audioEngine.sampleRate, audioEngine.totalSamples);
@@ -489,7 +681,8 @@ function onBufferReady(): void {
   undoManager.clear();
   enableControls();
   redrawAll();
-  projectManager.startAutoSave(() => getProjectState(), 30000);
+  _autoSaveMark = null;
+  projectManager.startAutoSave(getAutoSaveState, 30000);
 }
 
 async function computeSpectrogram(): Promise<void> {
@@ -508,6 +701,7 @@ async function computeSpectrogram(): Promise<void> {
 // ===== Video / URL / YouTube Loading =====
 
 function cleanupVideoSource(): void {
+  currentAudioName = null;  // every loader calls this first; file loaders set it after decoding
   dom.videoElement.src = '';
   dom.videoElement.load();
   hasVideoSource = false;
@@ -537,6 +731,7 @@ async function loadVideoFile(file: File): Promise<void> {
 
     const arrayBuffer = await file.arrayBuffer();
     await audioEngine.loadArrayBuffer(arrayBuffer);
+    currentAudioName = file.name;
 
     hasVideoSource = true;
     isYouTubeMode = false;
@@ -1679,19 +1874,24 @@ if (dom.mixdownConfirm) {
 }
 
 // ===== Project Save/Load =====
-function getProjectState(): any {
-  if (!audioEngine.audioBuffer) return null;
+function serializeEngineAudio(engine: AudioEngine): SerializedAudioBuffer {
   const channels: Float32Array[] = [];
-  for (let ch = 0; ch < audioEngine.channels; ch++) {
-    channels.push(new Float32Array(audioEngine.getChannelData(ch)));
+  for (let ch = 0; ch < engine.channels; ch++) {
+    channels.push(new Float32Array(engine.getChannelData(ch)));
   }
   return {
-    audioBufferData: {
-      sampleRate: audioEngine.sampleRate,
-      numberOfChannels: audioEngine.channels,
-      length: audioEngine.totalSamples,
-      channels
-    },
+    sampleRate: engine.sampleRate,
+    numberOfChannels: engine.channels,
+    length: engine.totalSamples,
+    channels
+  };
+}
+
+function getProjectState(): ProjectSaveData | null {
+  if (!audioEngine.audioBuffer) return null;
+  return {
+    timestamp: Date.now(),
+    audio: serializeEngineAudio(audioEngine),
     segments: segmentTrack.segments.map(s => ({ ...s })),
     speakers: speakerManager.speakers.map(s => ({ ...s })),
     speakersEnabled: speakerManager.enabled,
@@ -1701,26 +1901,37 @@ function getProjectState(): any {
     },
     cursorTime: selectionManager.cursorTime,
     viewMode: viewMode,
-    extraTracks: extraTracks.map(t => {
-      const chs: Float32Array[] = [];
-      for (let ch = 0; ch < t.engine.channels; ch++) {
-        chs.push(new Float32Array(t.engine.getChannelData(ch)));
-      }
-      return {
-        name: t.name,
-        volume: t.volume,
-        muted: t.muted,
-        solo: t.solo,
-        pan: t.pan,
-        audioBufferData: {
-          sampleRate: t.engine.sampleRate,
-          numberOfChannels: t.engine.channels,
-          length: t.engine.totalSamples,
-          channels: chs
-        }
-      };
-    })
+    transcriptSource,
+    currentAudioName,
+    extraTracks: extraTracks.map(t => ({
+      name: t.name,
+      volume: t.volume,
+      muted: t.muted,
+      solo: t.solo,
+      pan: t.pan,
+      audio: serializeEngineAudio(t.engine)
+    }))
   };
+}
+
+// Auto-save only when something changed since the last auto-save: copying the
+// whole audio into IndexedDB every 30 s would be wasteful for long files.
+let _autoSaveMark: { sig: string; buffer: AudioBuffer | null; undoTop: unknown; tracks: number } | null = null;
+
+function getAutoSaveState(): ProjectSaveData | null {
+  const mark = {
+    sig: JSON.stringify([segmentTrack.segments, speakerManager.speakers, transcriptSource?.fileId ?? null]),
+    buffer: audioEngine.audioBuffer,
+    undoTop: undoManager.undoStack[undoManager.undoStack.length - 1] ?? null,
+    tracks: extraTracks.length,
+  };
+  const prev = _autoSaveMark;
+  if (prev && prev.sig === mark.sig && prev.buffer === mark.buffer &&
+      prev.undoTop === mark.undoTop && prev.tracks === mark.tracks) {
+    return null;
+  }
+  _autoSaveMark = mark;
+  return getProjectState();
 }
 
 async function saveProject(): Promise<void> {
@@ -1758,12 +1969,25 @@ async function loadProject(): Promise<void> {
     const data = await projectManager.load(key);
     if (!data) { hideLoading(); alert('Project not found.'); return; }
 
-    audioEngine._ensureContext();
+    // Projects saved before the fix stored audio under "audioBufferData"
+    type LegacyAudio = { audioBufferData?: SerializedAudioBuffer | null };
+    const savedAudio = data.audio ?? (data as LegacyAudio).audioBufferData ?? null;
+    if (!savedAudio) { hideLoading(); alert('This project contains no audio.'); return; }
 
-    if (data.audio) {
-      const buf = ProjectManager.reconstructBuffer(audioEngine.audioContext!, data.audio);
-      audioEngine.audioBuffer = buf;
+    audioEngine._ensureContext();
+    audioEngine.stop();
+    cleanupYouTubePlayer();
+    cleanupVideoSource();
+    for (const t of [...extraTracks]) {
+      t.engine.stop();
+      if (t.panNode) t.panNode.disconnect();
+      t.row.remove();
     }
+    extraTracks.length = 0;
+
+    audioEngine.audioBuffer = ProjectManager.reconstructBuffer(audioEngine.audioContext!, savedAudio);
+    audioEngine.originalBuffer = null;  // "Reset Audio" must not restore a different file
+    dom.dropZone.classList.add('hidden');
 
     // Migration from old labels format
     if (data.labels && !data.segments) {
@@ -1776,41 +2000,63 @@ async function loadProject(): Promise<void> {
         category: l.category || 'speech'
       }));
     }
-    if (data.speakers) {
-      speakerManager.speakers = data.speakers;
-    }
+    speakerManager.setSpeakers(data.speakers ?? []);
     if (data.speakersEnabled !== undefined) {
       speakerManager.enabled = data.speakersEnabled;
     }
     segmentTrack.segments = data.segments || [];
+    segmentTrack.selectedSegmentId = null;
+    segmentTrack.selectedSegmentIds.clear();
+    transcriptSource = data.transcriptSource ?? null;
+    if (transcriptSource && transcriptSource.timePrecision == null) {
+      transcriptSource.timePrecision = transcriptSource.doc?.timePrecision ?? 2;
+    }
+    currentAudioName = data.currentAudioName ?? null;
+    currentSessionName = null;
+
+    onBufferReady();  // resets the viewport (zoom-to-fit) and the undo history
+
+    for (const t of data.extraTracks ?? []) {
+      const buf = ProjectManager.reconstructBuffer(audioEngine.audioContext!, t.audio ?? (t as LegacyAudio).audioBufferData ?? null);
+      if (!buf) continue;
+      restoreTrackSettings(addExtraTrackFromBuffer(t.name, buf), t);
+    }
 
     if (data.viewport) {
       viewport.samplesPerPixel = data.viewport.samplesPerPixel;
       viewport.scrollSamples = data.viewport.scrollSamples;
     }
-
     if (data.cursorTime != null) {
       selectionManager.setCursor(data.cursorTime);
     }
-
     if (data.viewMode) {
       viewMode = data.viewMode as ViewMode;
       dom.viewModeSelect.value = viewMode;
     }
-
-    for (const t of [...extraTracks]) {
-      t.engine.stop();
-      t.row.remove();
-    }
-    extraTracks.length = 0;
-
-    onBufferReady();
+    updateSpeakerPills();
+    updateScrollbar();
+    redrawAll();
     hideLoading();
     await computeSpectrogram();
   } catch (err: any) {
     hideLoading();
     alert('Failed to load project: ' + err.message);
   }
+}
+
+/** Apply saved volume/pan/mute/solo through the track's own controls. */
+function restoreTrackSettings(track: ExtraTrack, saved: SerializedTrack): void {
+  const setInput = (sel: string, value: number) => {
+    const input = track.row.querySelector(sel) as HTMLInputElement | null;
+    if (input && isFinite(value)) {
+      input.value = String(value);
+      input.dispatchEvent(new Event('input'));
+    }
+  };
+  setInput('.track-vol', saved.volume);
+  setInput('.track-pan', saved.pan);
+  if (saved.muted) (track.row.querySelector('.track-mute-btn') as HTMLButtonElement | null)?.click();
+  if (saved.solo) (track.row.querySelector('.track-solo-btn') as HTMLButtonElement | null)?.click();
 }
 
 // ===== Toolbar Events =====
@@ -1939,9 +2185,69 @@ if (dom.segmentCategoryFilter) {
 
 // ===== Export Segments =====
 function openExportSegmentsDialog(): void {
-  if (segmentTrack.segments.length === 0) { alert('No segments to export.'); return; }
+  if (segmentTrack.segments.length === 0 && !transcriptSource) { alert('No segments to export.'); return; }
+  dom.exportFmtStmMerge.style.display = transcriptSource ? '' : 'none';
+  if (!transcriptSource && selectedExportFmt === 'stm-merge') {
+    dom.exportFormatGrid.querySelector<HTMLElement>('[data-fmt="tsv"]')!.click();
+  }
+  updateExportStmHint();
   dom.exportDialog.style.display = 'flex';
 }
+
+/** File id used for STM output: the opened transcript's, else the audio's base name. */
+function stmFileId(): string {
+  if (transcriptSource) return transcriptSource.fileId;
+  if (currentAudioName) return currentAudioName.replace(/\.[^.]+$/, '');
+  return 'audio';
+}
+
+function updateExportStmHint(): void {
+  const hint = dom.exportStmHint;
+  if (selectedExportFmt === 'stm') {
+    hint.textContent = `Writes ${stmFileId()}.stm (file id “${stmFileId()}”). Missing channel → 1, missing speaker → ${stmFileId()}_spk1.`;
+  } else if (selectedExportFmt === 'stm-merge' && transcriptSource) {
+    hint.textContent = `Writes ${transcriptSource.sourceName} with the lines of “${transcriptSource.fileId}” replaced by the current segments; header and other file ids unchanged.` +
+      (transcriptSource.doc ? '' : ` You will be asked for the current ${transcriptSource.sourceName} (session files don't keep a copy).`);
+  } else {
+    hint.textContent = '';
+  }
+  hint.style.display = hint.textContent ? 'block' : 'none';
+}
+
+/**
+ * Write the edited file id back into the source STM and download it. The
+ * merged result becomes the new in-memory source, so repeated write-backs
+ * build on each other. Without a parsed source (session reopened), the user
+ * picks the current source STM first.
+ */
+function exportMergedStm(): void {
+  if (!transcriptSource) { alert('Open an STM transcript first (File → Open Transcript).'); return; }
+  if (!transcriptSource.doc) {
+    dom.stmSourceInput.click();  // continues in the change handler below
+    return;
+  }
+  const { doc, fileId, sourceName } = transcriptSource;
+  const text = mergeIntoStm(doc, fileId, segmentTrack.toStmSegments(fileId));
+  transcriptSource.doc = parseStm(text);
+  downloadBlob(new Blob([text], { type: 'text/plain;charset=utf-8' }), sourceName);
+}
+
+dom.stmSourceInput.addEventListener('change', async () => {
+  const file = dom.stmSourceInput.files?.[0];
+  dom.stmSourceInput.value = '';
+  if (!file || !transcriptSource) return;
+  try {
+    const doc = parseStm(await file.text());
+    const { fileId } = transcriptSource;
+    if (!summarizeStm(doc).some(f => f.fileId === fileId) &&
+        !confirm(`${file.name} has no lines for “${fileId}”. Append them at the end?`)) return;
+    transcriptSource.doc = doc;
+    transcriptSource.sourceName = file.name;
+    exportMergedStm();
+  } catch (err: any) {
+    alert('Failed to read STM: ' + err.message);
+  }
+});
 
 dom.exportCancel.addEventListener('click', () => { dom.exportDialog.style.display = 'none'; });
 
@@ -1952,19 +2258,30 @@ dom.exportFormatGrid.querySelectorAll('.export-fmt-btn').forEach(btn => {
     btn.classList.add('selected');
     selectedExportFmt = btn.getAttribute('data-fmt')!;
     dom.tsvColumnsPanel.style.display = selectedExportFmt === 'tsv' ? 'block' : 'none';
+    updateExportStmHint();
   });
 });
 
 dom.exportConfirm.addEventListener('click', () => {
   let content = '';
   let ext = '.txt';
+  let filename: string | null = null;
   switch (selectedExportFmt) {
     case 'audacity': content = segmentTrack.exportAudacity(); ext = '.txt'; break;
     case 'json': content = segmentTrack.exportJSON(); ext = '.json'; break;
     case 'srt': content = segmentTrack.exportSRT(); ext = '.srt'; break;
     case 'vtt': content = segmentTrack.exportVTT(); ext = '.vtt'; break;
     case 'elan': content = segmentTrack.exportELAN(); ext = '.xml'; break;
-    case 'stm': content = segmentTrack.exportSTM(); ext = '.stm'; break;
+    case 'stm': {
+      const fileId = stmFileId();
+      content = segmentTrack.exportSTM(fileId, transcriptSource?.timePrecision ?? 2);
+      filename = fileId + '.stm';
+      break;
+    }
+    case 'stm-merge':
+      dom.exportDialog.style.display = 'none';
+      exportMergedStm();
+      return;
     case 'tsv': {
       const checks = dom.tsvColumnsPanel.querySelectorAll('input[type="checkbox"]:checked');
       const cols = [...checks].map(c => (c as HTMLInputElement).value);
@@ -1973,11 +2290,7 @@ dom.exportConfirm.addEventListener('click', () => {
       break;
     }
   }
-  const blob = new Blob([content], { type: 'text/plain' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'segments' + ext;
-  a.click();
+  downloadBlob(new Blob([content], { type: 'text/plain;charset=utf-8' }), filename ?? 'segments' + ext);
   dom.exportDialog.style.display = 'none';
 });
 
@@ -1989,10 +2302,26 @@ function importSegments(): void {
 dom.segmentFileInput.addEventListener('change', async (e) => {
   const file = (e.target as HTMLInputElement).files![0];
   if (!file) return;
+  if (/\.stm$/i.test(file.name)) {
+    dom.segmentFileInput.value = '';
+    openTranscriptFiles([file]);
+    return;
+  }
   try {
-    captureUndoState('Import segments');
     const text = await file.text();
+    if (isSessionJson(text)) {
+      dom.segmentFileInput.value = '';
+      openSessionFiles([file]);
+      return;
+    }
+    if (looksLikeStm(text)) {
+      alert('This looks like an STM file; rename it to .stm or use File → Open Transcript.');
+      dom.segmentFileInput.value = '';
+      return;
+    }
+    captureUndoState('Import segments');
     segmentTrack.importAuto(text);
+    updateSpeakerPills();
     segmentTrack.draw();
   } catch (err: any) {
     alert('Failed to import segments: ' + err.message);
@@ -2150,6 +2479,9 @@ function newProject(): void {
   segmentTrack.selectedSegmentId = null;
   segmentTrack.selectedSegmentIds.clear();
   speakerManager.speakers = [];
+  transcriptSource = null;
+  currentAudioName = null;
+  currentSessionName = null;
   selectionManager.clearSelection();
   selectionManager.setCursor(0);
   undoManager.clear();
@@ -2256,7 +2588,7 @@ function separateChannels(): void {
 }
 
 // ===== Extra Track Helpers =====
-function addExtraTrackFromBuffer(name: string, buffer: AudioBuffer): void {
+function addExtraTrackFromBuffer(name: string, buffer: AudioBuffer): ExtraTrack {
   audioEngine._ensureContext();
   const engine = new AudioEngine();
   engine._ensureContext = audioEngine._ensureContext.bind(audioEngine);
@@ -2360,6 +2692,7 @@ function addExtraTrackFromBuffer(name: string, buffer: AudioBuffer): void {
   }
 
   updateSizes();
+  return track;
 }
 
 function removeExtraTrack(id: number): void {
@@ -2699,13 +3032,17 @@ function setupMenuBar(): void {
         { label: 'Load from URL...', icon: Icons.url, shortcut: 'Ctrl+U', action: openURLDialog },
         { label: 'Load YouTube Video...', icon: Icons.youtube, action: openYouTubeDialog },
         { label: 'Import Segments', action: importSegments },
+        { label: 'Open Transcript (STM)...', action: () => dom.transcriptFileInput.click() },
+        { label: 'Open Session...', action: () => dom.sessionFileInput.click() },
         { separator: true },
         { label: 'Export Audio', icon: Icons.exportFile, action: openExportAudioDialog },
         { label: 'Export Segments', action: openExportSegmentsDialog },
+        { label: 'Export STM to Source', action: exportMergedStm },
         { label: 'Export Mixdown', action: () => { if (isLoaded) dom.mixdownDialog.style.display = 'flex'; } },
         { label: 'Export Waveform Image', icon: Icons.image, action: exportWaveformImage },
         { separator: true },
         { label: 'Save Project', icon: Icons.save, shortcut: 'Ctrl+S', action: saveProject },
+        { label: 'Save Session (JSON)', shortcut: 'Ctrl+Shift+S', action: saveSession },
       ]
     },
     {
@@ -3164,6 +3501,7 @@ document.addEventListener('keydown', (e) => {
       if (isCtrl) { e.preventDefault(); doSelectAll(); }
       break;
     case 'z':
+    case 'Z':  // e.key is upper-case while Shift (or Caps Lock) is held
       if (isCtrl && e.shiftKey) {
         e.preventDefault();
         dom.btnRedo.click();
@@ -3180,6 +3518,10 @@ document.addEventListener('keydown', (e) => {
       break;
     case 's':
       if (isCtrl) { e.preventDefault(); saveProject(); }
+      break;
+    case 'S':  // Shift held (or Caps Lock)
+      if (isCtrl && e.shiftKey) { e.preventDefault(); saveSession(); }
+      else if (isCtrl) { e.preventDefault(); saveProject(); }
       break;
     case 't':
       if (isCtrl && segmentTrack.selectedSegmentId) {
@@ -3346,6 +3688,25 @@ document.addEventListener('drop', (e) => {
   e.preventDefault();
   dom.dropZone.classList.remove('drag-over');
   const files = e.dataTransfer!.files;
+  const dropped = [...files];
+  if (dropped.some(f => /\.stm$/i.test(f.name))) {
+    openTranscriptFiles(dropped);  // STM + optional audio files dropped together
+    return;
+  }
+  const json = dropped.find(f => /\.json$/i.test(f.name));
+  if (json) {
+    json.text().then(text => {
+      if (isSessionJson(text)) {
+        openSessionFiles(dropped);  // session + optional audio
+      } else {
+        captureUndoState('Import segments');
+        segmentTrack.importAuto(text);
+        updateSpeakerPills();
+        segmentTrack.draw();
+      }
+    }).catch((err: any) => alert('Failed to import: ' + err.message));
+    return;
+  }
   if (files.length > 0) {
     const file = files[0];
     if (file.type.startsWith('video/') || /\.(mp4|webm|ogv|mov|mkv)$/i.test(file.name)) {

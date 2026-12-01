@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:stm": "node --experimental-strip-types scripts/stm-roundtrip.ts",
+    "test:session": "node --experimental-strip-types scripts/session-roundtrip.ts"
   },
   "keywords": [],
   "author": "",
