@@ -6,6 +6,7 @@ import { Viewport } from '../viewport';
 import { AudioEngine } from '../audio-engine';
 import { WaveformRenderer } from '../waveform';
 import { SpectrogramRenderer } from '../spectrogram';
+import { OverviewRenderer } from '../overview';
 import { TimeRuler } from '../timeline';
 import { SelectionManager } from '../selection';
 import { SegmentTrack } from '../segment-track';
@@ -47,6 +48,7 @@ const audioEngine = new AudioEngine();
 const waveformRenderer = new WaveformRenderer(dom.waveformCanvas, viewport, audioEngine);
 const spectrogramRenderer = new SpectrogramRenderer(dom.spectrogramCanvas, viewport, audioEngine);
 const timeRuler = new TimeRuler(dom.timelineCanvas, viewport);
+const overview = new OverviewRenderer(dom.overviewCanvas, viewport, audioEngine, waveformRenderer);
 const selectionManager = new SelectionManager(dom.selectionCanvas, dom.cursorCanvas, viewport);
 const speakerManager = new SpeakerManager();
 const segmentTrack = new SegmentTrack(dom.segmentCanvas, dom.segmentEditor, viewport, speakerManager);
@@ -107,6 +109,7 @@ function applyThemeColors(): void {
   segmentTrack.setThemeColors(colors);
   waveformRenderer.themeColors = colors;
   spectrogramRenderer.themeColors = colors;
+  overview.themeColors = colors;
   timeRuler.themeColors = colors;
   selectionManager.themeColors = colors;
   for (const t of extraTracks) {
@@ -185,6 +188,8 @@ function updateSizes(): void {
   spectrogramRenderer.resize(trackSize.width, trackSize.height);
   selectionManager.resize(trackSize.width, trackSize.height);
   segmentTrack.resize(segmentSize.width, segmentSize.height);
+  const overviewSize = getElementSize(dom.scrollbarTrack);
+  overview.resize(overviewSize.width, overviewSize.height);
 
   if (dom.dbScaleCanvas) {
     setupHiDPICanvas(dom.dbScaleCanvas, 40, trackSize.height);
@@ -410,13 +415,24 @@ function updateStatusBar(): void {
   dom.statusZoom.textContent = `Zoom: ${zoomLevel} px/s`;
 }
 
+/** Overview strip: redraw it and place the visible-window box at its exact time span. */
 function updateScrollbar(): void {
-  const frac = viewport.scrollFraction;
-  const visFrac = viewport.visibleFraction;
-  const thumbWidth = Math.max(30, visFrac * dom.scrollbarTrack.offsetWidth);
-  const maxLeft = dom.scrollbarTrack.offsetWidth - thumbWidth;
-  dom.scrollbarThumb.style.width = thumbWidth + 'px';
-  dom.scrollbarThumb.style.left = (frac * maxLeft) + 'px';
+  const W = dom.scrollbarTrack.offsetWidth;
+  const total = viewport.totalSamples;
+  if (!isLoaded || total <= 0 || W <= 0) {
+    dom.scrollbarThumb.style.display = 'none';
+    overview.draw(0, []);
+    return;
+  }
+  dom.scrollbarThumb.style.display = '';
+  const exactW = viewport.visibleFraction * W;
+  const boxW = Math.max(6, exactW);
+  const left = clamp((viewport.scrollSamples / total) * W - (boxW - exactW) / 2, 0, Math.max(0, W - boxW));
+  dom.scrollbarThumb.style.width = boxW + 'px';
+  dom.scrollbarThumb.style.left = left + 'px';
+  overview.draw(selectionManager.cursorTime, segmentTrack.segments.map(seg => ({
+    start: seg.start, end: seg.end, color: segmentTrack._getSegmentColor(seg),
+  })));
 }
 
 function updateTrackMeta(): void {
@@ -670,9 +686,12 @@ dom.sessionFileInput.addEventListener('change', () => {
   if (files.length) openSessionFiles(files);
 });
 
+// A newly loaded file opens on its first seconds; the overview shows the whole recording.
+const INITIAL_VIEW_SECONDS = 20;
+
 function onBufferReady(): void {
   viewport.setAudioParams(audioEngine.sampleRate, audioEngine.totalSamples);
-  viewport.zoomFit();
+  viewport.zoomToDuration(INITIAL_VIEW_SECONDS);
   waveformRenderer.clearCache();
   waveformRenderer.buildMipmaps();
   spectrogramRenderer.clear();
@@ -3521,35 +3540,30 @@ dom.trackContainer.addEventListener('wheel', handleWheel, { passive: false });
 dom.timelineContainer.addEventListener('wheel', handleWheel, { passive: false });
 dom.segmentContainer.addEventListener('wheel', handleWheel, { passive: false });
 
-// ===== Scrollbar =====
+// ===== Overview strip (replaces the scrollbar) =====
+// Drag the box to scroll; click elsewhere to centre the view there (and keep dragging).
 let scrollbarDragging = false;
 let scrollbarDragStart = 0;
-let scrollbarDragFrac = 0;
-
-dom.scrollbarThumb.addEventListener('mousedown', (e) => {
-  e.preventDefault();
-  scrollbarDragging = true;
-  scrollbarDragStart = e.clientX;
-  scrollbarDragFrac = viewport.scrollFraction;
-});
+let scrollbarDragScroll = 0;
 
 dom.scrollbarTrack.addEventListener('mousedown', (e) => {
-  if (e.target === dom.scrollbarThumb) return;
-  const rect = dom.scrollbarTrack.getBoundingClientRect();
-  const frac = (e.clientX - rect.left) / rect.width;
-  viewport.setScrollFraction(frac);
-  redrawAll();
+  if (!isLoaded || e.button !== 0) return;
+  e.preventDefault();
+  if (e.target !== dom.scrollbarThumb) {
+    const rect = dom.scrollbarTrack.getBoundingClientRect();
+    viewport.centerOnTime(overview.timeAtPixel(e.clientX - rect.left));
+    redrawAll();
+  }
+  scrollbarDragging = true;
+  scrollbarDragStart = e.clientX;
+  scrollbarDragScroll = viewport.scrollSamples;
 });
 
 document.addEventListener('mousemove', (e) => {
   if (!scrollbarDragging) return;
-  const trackWidth = dom.scrollbarTrack.offsetWidth;
-  const thumbWidth = dom.scrollbarThumb.offsetWidth;
-  const maxTravel = trackWidth - thumbWidth;
-  if (maxTravel <= 0) return;
-  const dx = e.clientX - scrollbarDragStart;
-  const fracDelta = dx / maxTravel;
-  viewport.setScrollFraction(clamp(scrollbarDragFrac + fracDelta, 0, 1));
+  const W = dom.scrollbarTrack.offsetWidth;
+  if (W <= 0) return;
+  viewport.setScrollSamples(scrollbarDragScroll + ((e.clientX - scrollbarDragStart) / W) * viewport.totalSamples);
   redrawAll();
 });
 

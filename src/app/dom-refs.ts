@@ -49,6 +49,7 @@ export interface DOMRefs {
   timelineContainer: HTMLElement;
   scrollbarTrack: HTMLElement;
   scrollbarThumb: HTMLElement;
+  overviewCanvas: HTMLCanvasElement;
 
   statusRate: HTMLElement;
   statusChannels: HTMLElement;
@@ -227,6 +228,7 @@ export function getDOMRefs(): DOMRefs {
     timelineContainer: $('#timeline-container') as HTMLElement,
     scrollbarTrack: $('#scrollbar-track') as HTMLElement,
     scrollbarThumb: $('#scrollbar-thumb') as HTMLElement,
+    overviewCanvas: $('#overview-canvas') as HTMLCanvasElement,
 
     statusRate: $('#status-rate') as HTMLElement,
     statusChannels: $('#status-channels') as HTMLElement,

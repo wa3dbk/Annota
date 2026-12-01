@@ -94,6 +94,29 @@ export class Viewport {
     this._notify();
   }
 
+  /** Show `seconds` of audio from the start (whole file if it is shorter). */
+  zoomToDuration(seconds: number): void {
+    if (this.totalSamples === 0 || this.canvasWidth <= 0) return;
+    const fitSPP = Math.ceil(this.totalSamples / this.canvasWidth);
+    const spp = Math.round((seconds * this.sampleRate) / this.canvasWidth);
+    this.samplesPerPixel = clamp(Math.min(spp, fitSPP), this.minSamplesPerPixel, this.maxSamplesPerPixel);
+    this.scrollSamples = 0;
+    this._zoomAccumulator = 0;
+    this._clampScroll();
+    this._notify();
+  }
+
+  setScrollSamples(samples: number): void {
+    this.scrollSamples = samples;
+    this._clampScroll();
+    this._notify();
+  }
+
+  /** Scroll so that `time` is in the middle of the view. */
+  centerOnTime(time: number): void {
+    this.setScrollSamples(time * this.sampleRate - (this.canvasWidth * this.samplesPerPixel) / 2);
+  }
+
   private _zoom(newSPP: number, anchorPixel: number | null): void {
     if (anchorPixel == null) anchorPixel = this.canvasWidth / 2;
 

@@ -59,6 +59,7 @@ npm run typecheck
 - **Frequency scale overlay**: Hz scale on the left edge in spectrogram mode (up to actual Nyquist)
 - **Time ruler**: Adaptive tick marks with time labels
 - **Zoom**: Ctrl+scroll (smooth trackpad support with delta accumulation), +/- buttons, or Fit to view
+- **Overview strip**: the whole recording in miniature under the tracks, with segment marks and the playhead; drag the highlighted box to scroll, click anywhere to jump there. Files open on their first 20 seconds instead of fully zoomed out
 - **Dark / Light theme**: Toggle with theme-aware canvas rendering for all views
 
 ### Audio Effects

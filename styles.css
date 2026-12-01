@@ -37,7 +37,7 @@
   --toolbar-height: 42px;
   --timeline-height: 30px;
   --segment-track-height: 84px;
-  --scrollbar-height: 16px;
+  --scrollbar-height: 46px;  /* overview strip */
   --statusbar-height: 28px;
   --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'SF Mono', 'Fira Code', 'Consolas', monospace;
@@ -590,42 +590,51 @@ html, body {
 #scrollbar-container {
   flex: 1;
   display: flex;
-  align-items: center;
-  padding: 2px 4px;
+  align-items: stretch;
+  min-width: 0;
   background: var(--bg-surface-alt);
+  border-top: 1px solid var(--border);
   border-right: none;
 }
 
 #scrollbar-track {
-  width: 100%;
-  height: 10px;
-  background: var(--bg-active);
-  border-radius: 5px;
+  flex: 1;
+  min-width: 0;
   position: relative;
+  overflow: hidden;
   cursor: pointer;
 }
 
+#overview-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+
+/* Visible window on the overview */
 #scrollbar-thumb {
   position: absolute;
   top: 0;
   height: 100%;
-  background: #b0b0c0;
-  border-radius: 5px;
-  min-width: 30px;
+  box-sizing: border-box;
+  background: rgba(79, 70, 229, 0.10);
+  border: 2px solid var(--accent);
+  border-radius: 3px;
+  min-width: 6px;
   cursor: grab;
-  transition: background 0.15s;
-}
-
-[data-theme="dark"] #scrollbar-thumb {
-  background: #5a5a70;
 }
 
 #scrollbar-thumb:hover {
-  background: #9090a4;
+  background: rgba(79, 70, 229, 0.18);
 }
 
-[data-theme="dark"] #scrollbar-thumb:hover {
-  background: #707088;
+.overview-header {
+  border-top: 1px solid var(--border);
+}
+
+.overview-header .track-name {
+  font-size: 11px;
+  color: var(--text-dim);
 }
 
 #scrollbar-thumb:active {
