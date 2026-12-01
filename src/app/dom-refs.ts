@@ -56,6 +56,8 @@ export interface DOMRefs {
   statusSelection: HTMLElement;
   statusCursor: HTMLElement;
   statusZoom: HTMLElement;
+  statusSpectrogram: HTMLElement;
+  speakersShowNames: HTMLInputElement;
   toolbarTime: HTMLElement;
   trackMeta: HTMLElement;
 
@@ -232,6 +234,8 @@ export function getDOMRefs(): DOMRefs {
     statusSelection: $('#status-selection') as HTMLElement,
     statusCursor: $('#status-cursor') as HTMLElement,
     statusZoom: $('#status-zoom') as HTMLElement,
+    statusSpectrogram: $('#status-spectrogram') as HTMLElement,
+    speakersShowNames: $('#speakers-show-names') as HTMLInputElement,
     toolbarTime: $('#toolbar-time') as HTMLElement,
     trackMeta: $('#track-meta') as HTMLElement,
 

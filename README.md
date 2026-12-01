@@ -53,7 +53,7 @@ npm run typecheck
 
 ### Visualization
 - **Waveform view**: Peak-cached rendering with hierarchical mipmap for instant zoom
-- **Spectrogram view**: STFT-based frequency display with magma colormap, correct Nyquist frequency range
+- **Spectrogram view**: STFT-based frequency display with magma colormap, correct Nyquist frequency range. Computed in a background worker after loading/editing (progress in the status bar); the view only waits if you open it before it is ready
 - **Video preview**: Floating draggable panel or inline display for video files and YouTube
 - **dB scale overlay**: Amplitude scale on the left edge in waveform mode
 - **Frequency scale overlay**: Hz scale on the left edge in spectrogram mode (up to actual Nyquist)
@@ -81,13 +81,13 @@ npm run typecheck
 - **Save as Image**: Export any analysis panel view as PNG
 
 ### Segment Track (Annotations)
-- **Region segments**: Drag on the segment track to create a time range annotation
-- **Point segments**: Click on the segment track to add a timestamp marker
+- **Create segments**: right-click the segment track → **+ Create Segment** (or Ctrl+B). Uses the time selection if there is one, otherwise a default length at the click position; speaker/channel/label are copied from the neighbouring segment and the text editor opens. Clicking empty space never creates a segment (it moves the cursor / selects a time range)
+- **Speaker names**: shown under each segment's text; toggle with **Show speaker names** in the segment track header. Hover a segment for its speaker and full text
 - **Edit text**: Double-click a segment to rename it
 - **Categories**: Assign segments to categories (speech, noise, music, silence, other)
 - **Speaker system**: Assign speakers to segments with color-coded badges (8-color palette)
 - **Speaker management**: Add, remove, rename, recolor, and merge speakers via a dedicated dialog
-- **Split / Merge**: Split segments at cursor (Ctrl+T), merge adjacent segments
+- **Split / Merge**: Split segments at cursor (Ctrl+T). Select a run of segments (click the first, Shift+click the last; Ctrl+click toggles one) and right-click → **Merge N Segments** to combine them (texts joined in time order)
 - **Search & filter**: Find segments by text or filter by category
 - **Drag & resize**: Move segments or resize region edges (clamped to audio duration)
 - **Export formats**: Audacity .txt, JSON, SRT, WebVTT, STM, TSV, ELAN XML (7 formats)

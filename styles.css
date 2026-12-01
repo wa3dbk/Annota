@@ -1533,3 +1533,24 @@ html, body {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* Background spectrogram progress in the status bar */
+.status-spectrogram {
+  margin-left: auto;
+  color: var(--accent);
+}
+
+.segment-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.segment-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}

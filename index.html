@@ -120,6 +120,7 @@
               <button id="btn-add-speaker" class="track-btn-sm" title="Add speaker">+ Speaker</button>
               <button id="btn-manage-speakers" class="track-btn-sm" title="Manage speakers">Manage</button>
             </div>
+            <label class="segment-toggle" title="Show the speaker of each segment under its text"><input type="checkbox" id="speakers-show-names" checked> Show speaker names</label>
             <input type="text" id="segment-search" placeholder="Search..." class="segment-search-input" />
             <select id="segment-category-filter" class="segment-category-select">
               <option value="">All</option>
@@ -151,6 +152,7 @@
     <span id="status-selection">Sel: --</span><span class="status-sep">|</span>
     <span id="status-cursor">Cur: --</span><span class="status-sep">|</span>
     <span id="status-zoom">Zoom: --</span>
+    <span id="status-spectrogram" class="status-spectrogram" style="display:none"></span>
   </div>
 
   <!-- Hidden inputs -->
@@ -481,6 +483,8 @@
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+A</span><span>Select all</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+B</span><span>Add segment</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+T</span><span>Split segment at cursor</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">Shift+Click</span><span>Select segments from the last clicked one to this one</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">Ctrl+Click</span><span>Add / remove one segment from the selection</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Delete</span><span>Delete selection / segment</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+=</span><span>Zoom in</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+-</span><span>Zoom out</span></div>

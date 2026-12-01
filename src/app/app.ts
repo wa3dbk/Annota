@@ -481,7 +481,7 @@ async function loadAudioFile(file: File): Promise<boolean> {
     currentAudioName = file.name;
     onBufferReady();
     hideLoading();
-    await computeSpectrogram();
+    startSpectrogram();
     return true;
   } catch (err: any) {
     hideLoading();
@@ -685,16 +685,62 @@ function onBufferReady(): void {
   projectManager.startAutoSave(getAutoSaveState, 30000);
 }
 
-async function computeSpectrogram(): Promise<void> {
-  showLoading('Computing spectrogram...');
-  await spectrogramRenderer.compute((progress: number) => {
-    const pct = Math.round(progress * 100);
-    const el = dom.trackContainer.querySelector('.loading-text');
-    if (el) el.textContent = `Computing spectrogram... ${pct}%`;
+// ===== Spectrogram (computed in a background worker) =====
+// It is computed after every load/edit without blocking the UI. Only the
+// spectrogram view waits for it, behind an overlay that covers the track area.
+let spectrogramWaitToken = 0;
+let spectrogramOverlayShown = false;
+
+function spectrogramStatusText(): string {
+  return `Computing spectrogram... ${Math.round(spectrogramRenderer.progress * 100)}%`;
+}
+
+spectrogramRenderer.onStateChange = () => {
+  const el = dom.statusSpectrogram;
+  if (spectrogramRenderer.isComputing) {
+    el.textContent = `Spectrogram: ${Math.round(spectrogramRenderer.progress * 100)}%`;
+    el.style.display = '';
+  } else {
+    el.style.display = 'none';
+  }
+  if (spectrogramOverlayShown) {
+    const t = dom.trackContainer.querySelector('.loading-text');
+    if (t) t.textContent = spectrogramStatusText();
+  }
+};
+
+/** (Re)start the background computation for the current audio. */
+function startSpectrogram(): void {
+  spectrogramRenderer.compute().then(done => {
+    if (done && viewMode === 'spectrogram') redrawAll();
   });
+  if (viewMode === 'spectrogram') showSpectrogramWhenReady();
+}
+
+/** Spectrogram view: draw it if ready, otherwise wait behind an overlay. */
+async function showSpectrogramWhenReady(): Promise<void> {
+  if (spectrogramRenderer.isComputed) { redrawAll(); return; }
+  const token = ++spectrogramWaitToken;
+  spectrogramOverlayShown = true;
+  showLoading(spectrogramStatusText());
+  // A job can be superseded (new file, edit) or cancelled; retry once.
+  for (let attempt = 0; attempt < 2 && !spectrogramRenderer.isComputed; attempt++) {
+    await spectrogramRenderer.ensure();
+    if (token !== spectrogramWaitToken) return;  // another wait took over, or view changed
+  }
+  spectrogramOverlayShown = false;
   hideLoading();
-  if (viewMode === 'spectrogram') {
-    spectrogramRenderer.draw();
+  if (!spectrogramRenderer.isComputed && viewMode === 'spectrogram') {
+    alert('The spectrogram could not be computed (see the browser console).');
+  }
+  redrawAll();
+}
+
+function stopWaitingForSpectrogram(): void {
+  spectrogramWaitToken++;
+  if (spectrogramOverlayShown) {
+    spectrogramOverlayShown = false;
+    hideLoading();
   }
 }
 
@@ -738,7 +784,7 @@ async function loadVideoFile(file: File): Promise<void> {
     onBufferReady();
     hideLoading();
     showVideoPanel();
-    await computeSpectrogram();
+    startSpectrogram();
   } catch (err: any) {
     hideLoading();
     dom.dropZone.classList.remove('hidden');
@@ -805,7 +851,7 @@ async function loadFromURL(url: string): Promise<void> {
     hideLoading();
 
     if (isVideo) showVideoPanel();
-    await computeSpectrogram();
+    startSpectrogram();
   } catch (err: any) {
     hideLoading();
     dom.dropZone.classList.remove('hidden');
@@ -1052,7 +1098,7 @@ function onBufferChanged(skipSpectrogram?: boolean): void {
   updateTrackMeta();
   redrawAll();
   if (!skipSpectrogram) {
-    computeSpectrogram();
+    startSpectrogram();
   }
 }
 
@@ -1065,7 +1111,7 @@ function refreshAfterEffect(): void {
   waveformRenderer.buildMipmaps();
   spectrogramRenderer.clear();
   redrawAll();
-  computeSpectrogram();
+  startSpectrogram();
 }
 
 // ===== Undo/Redo =====
@@ -1547,6 +1593,19 @@ dom.btnSpeakerAdd.addEventListener('click', () => {
     redrawAll();
   }
 });
+
+const SHOW_SPEAKER_NAMES_KEY = 'annota.showSpeakerNames';
+segmentTrack.showSpeakerLabels = localStorage.getItem(SHOW_SPEAKER_NAMES_KEY) !== '0';  // shown by default
+dom.speakersShowNames.checked = segmentTrack.showSpeakerLabels;
+
+function setShowSpeakerNames(show: boolean): void {
+  segmentTrack.showSpeakerLabels = show;
+  dom.speakersShowNames.checked = show;
+  localStorage.setItem(SHOW_SPEAKER_NAMES_KEY, show ? '1' : '0');
+  segmentTrack.draw();
+}
+
+dom.speakersShowNames.addEventListener('change', () => setShowSpeakerNames(dom.speakersShowNames.checked));
 
 dom.speakersEnabled.addEventListener('change', () => {
   speakerManager.enabled = dom.speakersEnabled.checked;
@@ -2037,7 +2096,7 @@ async function loadProject(): Promise<void> {
     updateScrollbar();
     redrawAll();
     hideLoading();
-    await computeSpectrogram();
+    startSpectrogram();
   } catch (err: any) {
     hideLoading();
     alert('Failed to load project: ' + err.message);
@@ -2142,7 +2201,12 @@ dom.btnZoomFit.addEventListener('click', () => { viewport.zoomFit(); redrawAll()
 
 dom.viewModeSelect.addEventListener('change', (e) => {
   viewMode = (e.target as HTMLSelectElement).value as ViewMode;
-  redrawAll();
+  if (viewMode === 'spectrogram' && isLoaded) {
+    showSpectrogramWhenReady();
+  } else {
+    stopWaitingForSpectrogram();  // the computation keeps running in the background
+    redrawAll();
+  }
 });
 
 // ===== Speed Selector =====
@@ -2330,16 +2394,42 @@ dom.segmentFileInput.addEventListener('change', async (e) => {
 });
 
 // ===== Add Segment =====
-function addSegment(): void {
+/**
+ * Create a segment from the time selection, or at `atTime` (default: the
+ * cursor) with a default length that stops at the next segment. Speaker,
+ * channel and label are copied from the nearest earlier segment (else the next
+ * one), then the text editor opens.
+ */
+function addSegment(atTime?: number): void {
   if (!isLoaded) return;
   captureUndoState('Add segment');
   const sel = selectionManager.selectionRange;
-  if (sel) {
-    segmentTrack.addSegment(sel.start, sel.end);
-  } else {
-    segmentTrack.addSegment(selectionManager.cursorTime, selectionManager.cursorTime + 0.01);
+  const useSel = sel && (atTime === undefined || (atTime >= sel.start && atTime <= sel.end));
+  const seg = useSel
+    ? segmentTrack.addSegment(sel!.start, sel!.end)
+    : segmentTrack.addSegment(atTime ?? selectionManager.cursorTime, atTime ?? selectionManager.cursorTime);
+  const others = segmentTrack.segments.filter(s => s !== seg);
+  const before = others.filter(s => s.start <= seg.start).sort((a, b) => b.start - a.start)[0];
+  const after = others.filter(s => s.start > seg.start).sort((a, b) => a.start - b.start)[0];
+  const ref = before ?? after;
+  if (ref) {
+    seg.speakerId = ref.speakerId;
+    if (ref.channel !== undefined) seg.channel = ref.channel;
+    if (ref.label !== undefined) seg.label = ref.label;
   }
-  segmentTrack.draw();
+  selectionManager.clearSelection();
+  redrawAll();
+  segmentTrack.editSegment(seg.id);
+}
+
+function mergeSelectedSegments(): void {
+  if (!segmentTrack.selectionIsConsecutive()) {
+    alert('Select two or more consecutive segments to merge (click the first, Shift+click the last).');
+    return;
+  }
+  captureUndoState('Merge segments');
+  segmentTrack.mergeSelected();
+  redrawAll();
 }
 
 // ===== Analysis Actions =====
@@ -2482,6 +2572,8 @@ function newProject(): void {
   transcriptSource = null;
   currentAudioName = null;
   currentSessionName = null;
+  spectrogramRenderer.clear();
+  stopWaitingForSpectrogram();
   selectionManager.clearSelection();
   selectionManager.setCursor(0);
   undoManager.clear();
@@ -2732,7 +2824,6 @@ function splitStereoToMono(): void {
   document.querySelector('#track-row .track-name')!.textContent = 'Left';
 
   onBufferChanged(false);
-  computeSpectrogram();
 }
 
 function combineMonoToStereo(leftTrackId: number | 'main', rightTrackId: number | 'main'): void {
@@ -2766,7 +2857,6 @@ function combineMonoToStereo(leftTrackId: number | 'main', rightTrackId: number 
 
   document.querySelector('#track-row .track-name')!.textContent = 'Audio';
   onBufferChanged(false);
-  computeSpectrogram();
 }
 
 function mixAndRender(): void {
@@ -2823,7 +2913,6 @@ function mixAndRender(): void {
   audioEngine.audioBuffer = mixBuf;
   document.querySelector('#track-row .track-name')!.textContent = 'Audio';
   onBufferChanged(false);
-  computeSpectrogram();
 }
 
 function showCombineStereoDialog(): void {
@@ -2995,7 +3084,6 @@ dom.combineConfirm.addEventListener('click', () => {
     while (extraTracks.length > 0) removeExtraTrack(extraTracks[0].id);
     audioEngine.audioBuffer = mixBuf;
     onBufferChanged(false);
-    computeSpectrogram();
   }
 
   if (outputMode === 'separate' && loopEnabled) {
@@ -3078,7 +3166,9 @@ function setupMenuBar(): void {
         { label: 'Combine Tracks...', action: showCombineTracksDialog },
         { label: 'Manage Speakers...', action: () => { renderSpeakerDialog(); dom.speakerDialog.style.display = 'flex'; } },
         { separator: true },
-        { label: 'Add Segment', icon: Icons.label, shortcut: 'Ctrl+B', action: addSegment },
+        { label: '+ Create Segment', icon: Icons.label, shortcut: 'Ctrl+B', action: () => addSegment() },
+        { label: 'Show/Hide Speaker Names', action: () => setShowSpeakerNames(!segmentTrack.showSpeakerLabels) },
+        { label: 'Merge Selected Segments', action: mergeSelectedSegments },
         { separator: true },
         { label: 'Resample Track...', action: () => { if (isLoaded) dom.resampleDialog.style.display = 'flex'; } },
       ]
@@ -3150,7 +3240,7 @@ function getWaveformContextItems(): MenuItem[] {
       { label: 'Export Segment', icon: Icons.exportFile, action: openExportAudioDialog },
       { label: 'Export Waveform Image', icon: Icons.image, action: exportWaveformImage },
       { separator: true },
-      { label: 'Add Segment', icon: Icons.label, action: addSegment },
+      { label: '+ Create Segment from Selection', icon: Icons.label, shortcut: 'Ctrl+B', action: () => addSegment() },
       { separator: true },
       { label: 'Analysis', submenu: [
         { label: 'Spectrum', action: showSpectrumAnalysis },
@@ -3163,17 +3253,15 @@ function getWaveformContextItems(): MenuItem[] {
     return [
       { label: 'Paste', icon: Icons.paste, shortcut: 'Ctrl+V', action: doPaste, disabled: !clipboard.hasAudio },
       { label: 'Select All', icon: Icons.selectAll, shortcut: 'Ctrl+A', action: doSelectAll },
-      { separator: true },
-      { label: 'Add Segment', icon: Icons.label, action: addSegment },
     ];
   }
 }
 
-function getSegmentContextItems(hitSeg: Segment | null): MenuItem[] {
+function getSegmentContextItems(hitSeg: Segment | null, clickTime: number): MenuItem[] {
   const selectedSegs = segmentTrack.getSelectedSegments();
   const hasSelectedSegs = selectedSegs.length > 0;
 
-  if (hitSeg || hasSelectedSegs) {
+  if (hitSeg) {
     const items: MenuItem[] = [
       { label: 'Copy Segment', icon: Icons.copy, action: () => {
         const segs = hasSelectedSegs ? selectedSegs : [hitSeg!];
@@ -3204,14 +3292,15 @@ function getSegmentContextItems(hitSeg: Segment | null): MenuItem[] {
       }});
     }
 
-    // Merge segments
-    if (segmentTrack.selectedSegmentIds.size === 2) {
-      const ids = [...segmentTrack.selectedSegmentIds];
-      items.push({ label: 'Merge Segments', action: () => {
-        captureUndoState('Merge segments');
-        segmentTrack.mergeSegments(ids[0], ids[1]);
-        redrawAll();
-      }});
+    // Merge a consecutive run of selected segments
+    const nSel = segmentTrack.selectedSegmentIds.size;
+    if (nSel >= 2) {
+      const consecutive = segmentTrack.selectionIsConsecutive();
+      items.push({
+        label: consecutive ? `Merge ${nSel} Segments` : 'Merge (select consecutive segments)',
+        disabled: !consecutive,
+        action: mergeSelectedSegments,
+      });
     }
 
     items.push({ separator: true });
@@ -3258,8 +3347,10 @@ function getSegmentContextItems(hitSeg: Segment | null): MenuItem[] {
 
     return items;
   } else {
+    const sel = selectionManager.selectionRange;
+    const inSel = sel && clickTime >= sel.start && clickTime <= sel.end;
     return [
-      { label: 'Add Segment', icon: Icons.label, action: addSegment },
+      { label: inSel ? '+ Create Segment from Selection' : '+ Create Segment', icon: Icons.label, shortcut: 'Ctrl+B', action: () => addSegment(clickTime) },
       { label: 'Paste Segment', icon: Icons.paste, action: () => {
         if (!clipboard.hasSegments) return;
         captureUndoState('Paste segments');
@@ -3285,7 +3376,14 @@ dom.segmentContainer.addEventListener('contextmenu', (e) => {
   const px = e.clientX - rect.left;
   const py = e.clientY - rect.top;
   const hit = segmentTrack.hitTest(px, py);
-  contextMenu.show(e.clientX, e.clientY, getSegmentContextItems(hit.segment));
+  if (hit.segment && !segmentTrack.selectedSegmentIds.has(hit.segment.id)) {
+    // Act on the right-clicked segment, not on a previous selection
+    segmentTrack.selectedSegmentIds.clear();
+    segmentTrack.selectedSegmentIds.add(hit.segment.id);
+    segmentTrack.selectedSegmentId = hit.segment.id;
+    segmentTrack.draw();
+  }
+  contextMenu.show(e.clientX, e.clientY, getSegmentContextItems(hit.segment, viewport.pixelToTime(px)));
 });
 
 // ===== Timeline Click-to-Seek =====
@@ -3310,6 +3408,11 @@ dom.timelineContainer.addEventListener('mousedown', (e) => {
 dom.trackContainer.addEventListener('mousedown', (e) => {
   if (e.button === 2) return;
   if (!isLoaded || (e.target !== dom.cursorCanvas && e.target !== dom.selectionCanvas)) return;
+  beginTimeSelection(e);
+});
+
+/** Move the cursor / start a time-range drag (waveform and empty segment space). */
+function beginTimeSelection(e: MouseEvent): void {
   const rect = dom.trackContainer.getBoundingClientRect();
   selectionManager.onMouseDown(e, rect);
 
@@ -3329,7 +3432,7 @@ dom.trackContainer.addEventListener('mousedown', (e) => {
     dom.videoElement.currentTime = selectionManager.cursorTime;
   }
   redrawAll();
-});
+}
 
 document.addEventListener('mousemove', (e) => {
   if (!isLoaded) return;
@@ -3372,8 +3475,11 @@ document.addEventListener('mouseup', (e) => {
 dom.segmentContainer.addEventListener('mousedown', (e) => {
   if (e.button === 2) return;
   if (!isLoaded) return;
+  if (segmentTrack._isEditing) return;  // the editor's blur handler commits the text
   const rect = dom.segmentContainer.getBoundingClientRect();
-  segmentTrack.onMouseDown(e, rect);
+  if (!segmentTrack.onMouseDown(e, rect)) {
+    beginTimeSelection(e);  // empty space: never creates a segment
+  }
   segmentTrack.draw();
 });
 

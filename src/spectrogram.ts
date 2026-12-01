@@ -30,13 +30,22 @@ export class SpectrogramRenderer {
   offscreenCanvas: HTMLCanvasElement | null = null;
   isComputed: boolean = false;
   isComputing: boolean = false;
+  /** Progress of the running job, 0..1. */
+  progress: number = 0;
+  /** Called on progress and when a job finishes or is cancelled. */
+  onStateChange: (() => void) | null = null;
+
+  // Browsers cap canvas width around 32k px; long files use a larger hop
+  // for the overview image instead of failing to draw.
+  static readonly MAX_FRAMES = 30000;
+
+  private _job: { id: number; promise: Promise<boolean>; resolve: (done: boolean) => void } | null = null;
 
   themeColors: Partial<ThemeColors> = {};
 
   private _worker: Worker | null = null;
   private _pendingTiles: Map<string, number> = new Map();
   private _workerIdCounter: number = 0;
-  private _progressCallback: ((progress: number) => void) | null = null;
 
   constructor(canvas: HTMLCanvasElement, viewport: Viewport, audioEngine: AudioEngine) {
     this.canvas = canvas;
@@ -53,7 +62,11 @@ export class SpectrogramRenderer {
       try {
         this._worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
         this._worker.onmessage = (e: MessageEvent) => this._onWorkerMessage(e);
-        this._worker.onerror = (e) => { console.warn('Worker error:', e); this._worker = null; };
+        this._worker.onerror = (e) => {
+          console.warn('Worker error:', e);
+          this._worker = null;
+          if (this._job) this._finishJob(false);
+        };
       } catch (err) {
         console.warn('Worker not available, using main thread:', err);
         return null;
@@ -63,16 +76,23 @@ export class SpectrogramRenderer {
   }
 
   private _onWorkerMessage(e: MessageEvent): void {
-    const { type } = e.data;
+    const { type, id } = e.data;
+    const current = this._job !== null && id === this._job.id;
     if (type === 'stftResult') {
+      if (!current) return;  // result of a cancelled job
       const { width, height } = e.data;
       const imageData = new Uint8ClampedArray(e.data.imageData);
       this._buildOffscreenFromRaw(imageData, width, height);
-      this.isComputed = true;
-      this.isComputing = false;
+      this._finishJob(true);
       this.draw();
     } else if (type === 'stftProgress') {
-      if (this._progressCallback) this._progressCallback(e.data.progress);
+      if (!current) return;
+      this.progress = e.data.progress;
+      this.onStateChange?.();
+    } else if (type === 'error') {
+      if (!current) return;
+      console.warn('Spectrogram worker failed:', e.data.message);
+      this._finishJob(false);
     } else if (type === 'stftTileResult') {
       const { tileStart, tileEnd, imageData } = e.data;
       const key = `${tileStart}_${tileEnd}`;
@@ -110,39 +130,73 @@ export class SpectrogramRenderer {
     }
   }
 
-  async compute(onProgress: ((progress: number) => void) | null = null): Promise<void> {
-    if (!this.audioEngine.audioBuffer || this.isComputing) return;
+  /**
+   * Start computing the spectrogram for the current audio in the background,
+   * cancelling any job already running. Resolves true when this job finished,
+   * false if it was cancelled or failed.
+   */
+  compute(): Promise<boolean> {
+    this.cancel();
+    if (!this.audioEngine.audioBuffer) return Promise.resolve(false);
+
+    let resolve!: (done: boolean) => void;
+    const promise = new Promise<boolean>(r => { resolve = r; });
+    const id = ++this._workerIdCounter;
+    this._job = { id, promise, resolve };
     this.isComputing = true;
     this.isComputed = false;
-    this._progressCallback = onProgress;
+    this.progress = 0;
+    this.onStateChange?.();
 
     const monoData = this.audioEngine.getMonoData();
+    const hopSize = Math.max(this.hopSize, Math.ceil((monoData.length - this.fftSize) / SpectrogramRenderer.MAX_FRAMES));
     const worker = this._getWorker();
-
     if (worker) {
-      this._workerIdCounter++;
       const copy = new Float32Array(monoData);
       worker.postMessage({
         type: 'computeSTFT',
-        id: this._workerIdCounter,
+        id,
         samples: copy,
         fftSize: this.fftSize,
-        hopSize: this.hopSize,
+        hopSize,
         windowType: this.windowType,
         minDb: this.minDb
       }, [copy.buffer]);
-      return new Promise<void>((resolve) => {
-        const check = () => {
-          if (this.isComputed || !this.isComputing) { resolve(); return; }
-          setTimeout(check, 100);
-        };
-        check();
-      });
+    } else {
+      this._computeOnMainThread(id, monoData, hopSize);
     }
+    return promise;
+  }
 
-    // Main-thread fallback
+  /** Resolves once a spectrogram is available, starting a job if none is running. */
+  ensure(): Promise<boolean> {
+    if (this.isComputed) return Promise.resolve(true);
+    if (this._job) return this._job.promise;
+    return this.compute();
+  }
+
+  /** Stop the running job (its result will be ignored). */
+  cancel(): void {
+    if (!this._job) return;
+    // The worker computes synchronously and cannot be interrupted by a
+    // message: terminate it so it stops using CPU; a new one is made lazily.
+    if (this._worker) { this._worker.terminate(); this._worker = null; }
+    this._finishJob(false);
+  }
+
+  private _finishJob(done: boolean): void {
+    const job = this._job;
+    this._job = null;
+    this.isComputing = false;
+    this.isComputed = done;
+    if (done) this.progress = 1;
+    job?.resolve(done);
+    this.onStateChange?.();
+  }
+
+  // Fallback when workers are unavailable: chunked, yielding to the UI.
+  private async _computeOnMainThread(id: number, monoData: Float32Array, hopSize: number): Promise<void> {
     const fftSize = this.fftSize;
-    const hopSize = this.hopSize;
     const win = createWindow(fftSize, this.windowType);
     const numFrames = Math.floor((monoData.length - fftSize) / hopSize) + 1;
     const freqBins = (fftSize >> 1) + 1;
@@ -156,6 +210,7 @@ export class SpectrogramRenderer {
 
     const chunkSize = 200;
     for (let start = 0; start < numFrames; start += chunkSize) {
+      if (this._job?.id !== id) return;  // cancelled
       const end = Math.min(start + chunkSize, numFrames);
       for (let frame = start; frame < end; frame++) {
         const offset = frame * hopSize;
@@ -174,17 +229,22 @@ export class SpectrogramRenderer {
           raw[idx] = r; raw[idx+1] = g; raw[idx+2] = b; raw[idx+3] = 255;
         }
       }
-      if (onProgress) onProgress(end / numFrames);
+      this.progress = end / numFrames;
+      this.onStateChange?.();
       await new Promise<void>(r => setTimeout(r, 0));
     }
-
+    if (this._job?.id !== id) return;
     this._buildOffscreenFromRaw(raw, w, h);
-    this.isComputed = true;
-    this.isComputing = false;
+    this._finishJob(true);
   }
 
   draw(): void {
-    if (!this.ctx || !this.isComputed || !this.offscreenCanvas) return;
+    if (!this.ctx) return;
+    if (!this.isComputed || !this.offscreenCanvas) {
+      // Don't leave the previous file's image on screen while computing
+      this.ctx.clearRect(0, 0, this.viewport.canvasWidth, this.viewport.canvasHeight);
+      return;
+    }
     const { canvasWidth: w, canvasHeight: h, scrollSamples, samplesPerPixel } = this.viewport;
     const totalSamples = this.audioEngine.totalSamples;
 
@@ -205,8 +265,10 @@ export class SpectrogramRenderer {
   }
 
   clear(): void {
+    this.cancel();
     this.offscreenCanvas = null;
     this.isComputed = false;
+    this.progress = 0;
     this._tileCache.clear();
   }
 

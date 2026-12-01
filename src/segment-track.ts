@@ -33,7 +33,9 @@ export class SegmentTrack {
   _isDragging: boolean = false;
   private _mouseDownTime: number = 0;
   private _mouseDownX: number = 0;
-  private _createStart: number = 0;
+  private _dragStarted: boolean = false;   // pointer moved past DRAG_THRESHOLD_PX
+  private _anchorId: string | null = null;  // start of a Shift+click range
+  static readonly DRAG_THRESHOLD_PX = 3;
 
   height: number = 80;
   BADGE_HEIGHT: number = 22;
@@ -50,6 +52,9 @@ export class SegmentTrack {
     silence: { label: 'Silence', color: '#6b7280' },
     other:   { label: 'Other',   color: '#f59e0b' }
   };
+
+  /** Draw each segment's speaker name under its text (never over it). */
+  showSpeakerLabels: boolean = true;
 
   filterText: string = '';
   filterCategory: string = '';
@@ -100,7 +105,7 @@ export class SegmentTrack {
       id: uniqueId('seg'),
       start,
       end,
-      text: text || `Segment ${this.segments.length + 1}`,
+      text,
       speakerId: null,
       category: 'speech'
     };
@@ -178,29 +183,62 @@ export class SegmentTrack {
     return [leftSeg, rightSeg];
   }
 
-  mergeSegments(id1: string, id2: string): Segment | null {
-    const seg1 = this.getSegmentById(id1);
-    const seg2 = this.getSegmentById(id2);
-    if (!seg1 || !seg2) return null;
+  /** All segments in time order (start, then end). */
+  private _sorted(list: Segment[] = this.segments): Segment[] {
+    return [...list].sort((a, b) => a.start - b.start || a.end - b.end);
+  }
 
+  /** True when 2+ segments are selected and no unselected segment lies between them. */
+  selectionIsConsecutive(): boolean {
+    const ids = this.selectedSegmentIds;
+    if (ids.size < 2) return false;
+    const idx = this._sorted().flatMap((seg, i) => (ids.has(seg.id) ? [i] : []));
+    return idx.length === ids.size && idx[idx.length - 1] - idx[0] === idx.length - 1;
+  }
+
+  /**
+   * Merge the selected consecutive segments into one: earliest start to latest
+   * end, texts joined in time order; speaker, channel, label and category come
+   * from the first segment. Returns null if the selection is not consecutive.
+   */
+  mergeSelected(): Segment | null {
+    if (!this.selectionIsConsecutive()) return null;
+    const run = this._sorted().filter(seg => this.selectedSegmentIds.has(seg.id));
+    const first = run[0];
     const merged: Segment = {
       id: uniqueId('seg'),
-      start: Math.min(seg1.start, seg2.start),
-      end: Math.max(seg1.end, seg2.end),
-      text: [seg1.text, seg2.text].filter(t => t).join(' '),
-      speakerId: seg1.speakerId,
-      category: seg1.category,
-      channel: seg1.channel,
-      label: seg1.label
+      start: Math.min(...run.map(r => r.start)),
+      end: Math.max(...run.map(r => r.end)),
+      text: run.map(r => r.text.trim()).filter(t => t).join(' '),
+      speakerId: first.speakerId,
+      category: first.category,
+      channel: first.channel,
+      label: first.label
     };
-
-    this.segments = this.segments.filter(s => s.id !== id1 && s.id !== id2);
+    const runIds = new Set(run.map(r => r.id));
+    this.segments = this.segments.filter(seg => !runIds.has(seg.id));
     this.segments.push(merged);
     this.segments.sort((a, b) => a.start - b.start);
     this.selectedSegmentId = merged.id;
-    this.selectedSegmentIds.clear();
-    this.selectedSegmentIds.add(merged.id);
+    this.selectedSegmentIds = new Set([merged.id]);
+    this._anchorId = merged.id;
     return merged;
+  }
+
+  /** Select every visible segment between the anchor and `id`, inclusive, in time order. */
+  private _selectRange(id: string): void {
+    const visible = this._sorted(this.getFilteredSegments());
+    const anchor = this._anchorId ?? this.selectedSegmentId;
+    const a = visible.findIndex(seg => seg.id === anchor);
+    const b = visible.findIndex(seg => seg.id === id);
+    if (a < 0 || b < 0) {
+      this.selectedSegmentIds = new Set([id]);
+      this._anchorId = id;
+    } else {
+      const [lo, hi] = a <= b ? [a, b] : [b, a];
+      this.selectedSegmentIds = new Set(visible.slice(lo, hi + 1).map(seg => seg.id));
+    }
+    this.selectedSegmentId = id;
   }
 
   // ===== Color =====
@@ -256,8 +294,13 @@ export class SegmentTrack {
 
   // ===== Mouse Interaction =====
 
-  onMouseDown(e: MouseEvent, canvasRect: DOMRect): void {
-    if (this._isEditing) return;
+  /**
+   * Returns true when a segment was hit (select / move / resize). Clicks on
+   * empty space only clear the segment selection; segments are created from
+   * the context menu or Ctrl+B, never by clicking.
+   */
+  onMouseDown(e: MouseEvent, canvasRect: DOMRect): boolean {
+    if (this._isEditing) return false;
     const px = e.clientX - canvasRect.left;
     const py = e.clientY - canvasRect.top;
     const time = this.viewport.pixelToTime(px);
@@ -269,9 +312,12 @@ export class SegmentTrack {
 
     if (hit.segment) {
       if (e.shiftKey) {
-        this.selectedSegmentIds.add(hit.segment.id);
-        this.selectedSegmentId = hit.segment.id;
-      } else if (e.ctrlKey || e.metaKey) {
+        // Range: everything from the anchor to this segment (no dragging)
+        this._selectRange(hit.segment.id);
+        return true;
+      }
+      if (e.ctrlKey || e.metaKey) {
+        // Toggle one segment (no dragging)
         if (this.selectedSegmentIds.has(hit.segment.id)) {
           this.selectedSegmentIds.delete(hit.segment.id);
           this.selectedSegmentId = this.selectedSegmentIds.size > 0
@@ -281,13 +327,13 @@ export class SegmentTrack {
           this.selectedSegmentIds.add(hit.segment.id);
           this.selectedSegmentId = hit.segment.id;
         }
-      } else {
-        if (!this.selectedSegmentIds.has(hit.segment.id)) {
-          this.selectedSegmentIds.clear();
-        }
-        this.selectedSegmentIds.add(hit.segment.id);
-        this.selectedSegmentId = hit.segment.id;
+        this._anchorId = hit.segment.id;
+        return true;
       }
+      this.selectedSegmentIds = new Set([hit.segment.id]);
+      this.selectedSegmentId = hit.segment.id;
+      this._anchorId = hit.segment.id;
+      this._dragStarted = false;
 
       if (hit.zone === 'start-handle') {
         this._dragMode = 'resize-start';
@@ -301,13 +347,12 @@ export class SegmentTrack {
         this._dragOffset = time - hit.segment.start;
       }
       this._isDragging = true;
-    } else {
-      this.selectedSegmentId = null;
-      this.selectedSegmentIds.clear();
-      this._dragMode = 'create-region';
-      this._isDragging = true;
-      this._createStart = time;
+      return true;
     }
+    this.selectedSegmentId = null;
+    this.selectedSegmentIds.clear();
+    this._anchorId = null;
+    return false;
   }
 
   onMouseMove(e: MouseEvent, canvasRect: DOMRect): void {
@@ -315,6 +360,10 @@ export class SegmentTrack {
     const time = this.viewport.pixelToTime(px);
 
     if (this._isDragging && this._dragMode) {
+      if (!this._dragStarted) {
+        if (Math.abs(px - this._mouseDownX) < SegmentTrack.DRAG_THRESHOLD_PX) return;
+        this._dragStarted = true;
+      }
       if (this._dragMode === 'move' && this._dragSegment) {
         const duration = this._dragSegment.end - this._dragSegment.start;
         this._dragSegment.start = Math.max(0, Math.min(time - this._dragOffset, this.viewport.duration - duration));
@@ -329,6 +378,7 @@ export class SegmentTrack {
 
     const hit = this.hitTest(px, e.clientY - canvasRect.top);
     this.hoveredSegmentId = hit.segment ? hit.segment.id : null;
+    this.canvas.title = hit.segment ? this._tooltip(hit.segment) : '';
 
     if (hit.zone === 'start-handle' || hit.zone === 'end-handle') {
       this.canvas.style.cursor = 'ew-resize';
@@ -339,26 +389,8 @@ export class SegmentTrack {
     }
   }
 
-  onMouseUp(e: MouseEvent, canvasRect: DOMRect): void {
+  onMouseUp(_e: MouseEvent, _canvasRect: DOMRect): void {
     if (!this._isDragging) return;
-    const px = e.clientX - canvasRect.left;
-    const time = this.viewport.pixelToTime(px);
-    const movedPx = Math.abs(px - this._mouseDownX);
-
-    if (this._dragMode === 'create-region') {
-      if (movedPx > 5) {
-        const seg = this.addSegment(this._createStart, time);
-        this.selectedSegmentId = seg.id;
-        this.selectedSegmentIds.clear();
-        this.selectedSegmentIds.add(seg.id);
-      } else {
-        const seg = this.addSegment(time, time);
-        this.selectedSegmentId = seg.id;
-        this.selectedSegmentIds.clear();
-        this.selectedSegmentIds.add(seg.id);
-      }
-    }
-
     this._isDragging = false;
     this._dragMode = null;
     this._dragSegment = null;
@@ -371,6 +403,21 @@ export class SegmentTrack {
     if (hit.segment) {
       this._startEditing(hit.segment, px);
     }
+  }
+
+  private _tooltip(seg: Segment): string {
+    const spk = seg.speakerId ? this.speakerManager.getSpeakerById(seg.speakerId)?.name : null;
+    const meta = [spk, seg.channel ? `ch ${seg.channel}` : null].filter(Boolean).join(' · ');
+    return (meta ? `[${meta}] ` : '') + (seg.text || '(no text)');
+  }
+
+  /** Select a segment and open its text editor. */
+  editSegment(id: string): void {
+    const seg = this.getSegmentById(id);
+    if (!seg) return;
+    this.selectedSegmentIds.clear();
+    this.selectedSegmentIds.add(id);
+    this._startEditing(seg, (this.viewport.timeToPixel(seg.start) + this.viewport.timeToPixel(seg.end)) / 2);
   }
 
   private _startEditing(segment: Segment, px: number): void {
@@ -393,8 +440,7 @@ export class SegmentTrack {
     input.select();
 
     const finish = () => {
-      const newText = input.value.trim();
-      if (newText) segment.text = newText;
+      segment.text = input.value.trim();  // empty text is valid (e.g. STM non-speech)
       input.style.display = 'none';
       this._isEditing = false;
       this._editingSegmentId = null;
@@ -477,10 +523,30 @@ export class SegmentTrack {
 
     this.ctx!.globalAlpha = baseAlpha;
 
-    // Badge with speaker name and text
+    // Badge with the text, speaker name underneath
     if (!isEditing) {
       this._drawSegmentBadge(seg, minX, maxX, color, isSelected);
     }
+    if (this.showSpeakerLabels && this.speakerManager.enabled && seg.speakerId) {
+      this._drawSpeakerName(seg.speakerId, minX, maxX, regionTop);
+    }
+  }
+
+  private _drawSpeakerName(speakerId: string, minX: number, maxX: number, regionTop: number): void {
+    const ctx = this.ctx!;
+    const padX = 6;
+    const avail = maxX - minX - 2 * padX;
+    if (avail < 12 || this.height - regionTop < 14) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(minX + padX, regionTop, avail, this.height - regionTop);
+    ctx.clip();
+    ctx.font = '600 9px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillStyle = this.speakerManager.getSpeakerColor(speakerId);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(this.speakerManager.getSpeakerName(speakerId), minX + padX, regionTop + 4);
+    ctx.restore();
   }
 
   private _drawSegmentBadge(seg: Segment, minX: number, maxX: number, color: string, isSelected: boolean): void {
@@ -517,30 +583,9 @@ export class SegmentTrack {
     ctx.fill();
     ctx.stroke();
 
-    // Speaker pill
+    // The speaker name is drawn under the badge (_drawSpeakerName), not in it
     let textStart = minX + padX;
-    if (this.speakerManager.enabled && seg.speakerId) {
-      const speakerName = this.speakerManager.getSpeakerName(seg.speakerId);
-      const speakerColor = this.speakerManager.getSpeakerColor(seg.speakerId);
-
-      ctx.font = '9px -apple-system, BlinkMacSystemFont, sans-serif';
-      const pillTextWidth = ctx.measureText(speakerName).width;
-      const pillWidth = pillTextWidth + 8;
-      const pillX = minX + padX;
-      const pillY = y + (bh - 14) / 2;
-
-      ctx.fillStyle = speakerColor;
-      ctx.beginPath();
-      ctx.roundRect(pillX, pillY, pillWidth, 14, 7);
-      ctx.fill();
-
-      ctx.fillStyle = '#ffffff';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(speakerName, pillX + 4, pillY + 7);
-
-      textStart = pillX + pillWidth + 4;
-    } else if (!this.speakerManager.enabled) {
+    if (!this.speakerManager.enabled) {
       // Category dot when speakers disabled
       const cat = this.categories[seg.category];
       if (cat && seg.category !== 'other') {
