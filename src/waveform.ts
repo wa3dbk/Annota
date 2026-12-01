@@ -56,39 +56,41 @@ export class WaveformRenderer {
     }
   }
 
-  private _buildMipmapForChannel(channelData: Float32Array, channel: number): void {
+  // Peak cache: min/max per bucket of MIN_LEVEL, 2*MIN_LEVEL, ... samples.
+  // Starting at 16 (not 2) keeps it at ~1/8 of the audio's memory; views
+  // zoomed in further read the raw samples, which are few on screen there.
+  static readonly MIN_LEVEL = 16;
+  static readonly MAX_LEVEL = 65536;
+
+  private _buildMipmapForChannel(data: Float32Array, channel: number): void {
     const levels: MipmapLevels = {};
-    const minSPP = 2;
-    const maxSPP = 65536;
+    const L0 = WaveformRenderer.MIN_LEVEL;
+    const n0 = Math.ceil(data.length / L0);
+    const mins0 = new Float32Array(n0);
+    const maxs0 = new Float32Array(n0);
+    for (let i = 0, j = 0; i < n0; i++) {
+      const end = Math.min(j + L0, data.length);
+      let mn = data[j], mx = mn;
+      for (j++; j < end; j++) {
+        const v = data[j];
+        if (v < mn) mn = v; else if (v > mx) mx = v;
+      }
+      mins0[i] = mn; maxs0[i] = mx;
+    }
+    levels[L0] = { mins: mins0, maxs: maxs0 };
 
-    for (let spp = minSPP; spp <= maxSPP; spp *= 2) {
-      const numPeaks = Math.ceil(channelData.length / spp);
-      const mins = new Float32Array(numPeaks);
-      const maxs = new Float32Array(numPeaks);
-
-      if (spp === minSPP) {
-        for (let i = 0; i < numPeaks; i++) {
-          const start = i * spp;
-          const end = Math.min(start + spp, channelData.length);
-          let mn = 1, mx = -1;
-          for (let j = start; j < end; j++) {
-            if (channelData[j] < mn) mn = channelData[j];
-            if (channelData[j] > mx) mx = channelData[j];
-          }
-          mins[i] = mn; maxs[i] = mx;
-        }
-      } else {
-        const prevSpp = spp / 2;
-        const prev = levels[prevSpp];
-        for (let i = 0; i < numPeaks; i++) {
-          const pi = i * 2;
-          let mn = 1, mx = -1;
-          if (pi < prev.mins.length) { mn = prev.mins[pi]; mx = prev.maxs[pi]; }
-          if (pi + 1 < prev.mins.length) {
-            if (prev.mins[pi + 1] < mn) mn = prev.mins[pi + 1];
-            if (prev.maxs[pi + 1] > mx) mx = prev.maxs[pi + 1];
-          }
-          mins[i] = mn; maxs[i] = mx;
+    for (let spp = L0 * 2; spp <= WaveformRenderer.MAX_LEVEL; spp *= 2) {
+      const prev = levels[spp / 2];
+      const n = Math.ceil(prev.mins.length / 2);
+      const mins = new Float32Array(n);
+      const maxs = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const a = i * 2, b = a + 1;
+        if (b < prev.mins.length) {
+          mins[i] = prev.mins[a] < prev.mins[b] ? prev.mins[a] : prev.mins[b];
+          maxs[i] = prev.maxs[a] > prev.maxs[b] ? prev.maxs[a] : prev.maxs[b];
+        } else {
+          mins[i] = prev.mins[a]; maxs[i] = prev.maxs[a];
         }
       }
       levels[spp] = { mins, maxs };
@@ -96,57 +98,46 @@ export class WaveformRenderer {
     this._mipmaps[channel] = levels;
   }
 
-  _getPeaks(channelData: Float32Array, spp: number, channel: number): PeakData {
-    const mipmap = this._mipmaps[channel];
+  /**
+   * Min/max for `count` pixel columns of `spp` samples each (spp may be
+   * fractional), starting at sample `start`. Cost is proportional to `count`,
+   * not to the file length. Columns outside the audio are 0.
+   */
+  columnPeaks(channel: number, start: number, spp: number, count: number): PeakData {
+    const data = this.audioEngine.getChannelData(channel);
+    const len = data.length;
+    const mins = new Float32Array(count);
+    const maxs = new Float32Array(count);
 
-    if (mipmap) {
-      let level = 2;
-      while (level * 2 <= spp && level < 65536) level *= 2;
-      if (level > spp) level = Math.max(2, level / 2);
+    let level = 0;
+    if (spp >= WaveformRenderer.MIN_LEVEL) {
+      level = WaveformRenderer.MIN_LEVEL;
+      while (level * 2 <= spp && level < WaveformRenderer.MAX_LEVEL) level *= 2;
+    }
+    const lvl = level ? this._mipmaps[channel]?.[level] : undefined;
 
-      const bestLevel = mipmap[level] || mipmap[Math.min(level * 2, 65536)];
-      if (bestLevel && level === spp) return bestLevel;
-      if (bestLevel) {
-        const ratio = spp / level;
-        if (ratio >= 1 && ratio === Math.round(ratio)) {
-          return this._deriveFromLevel(bestLevel, ratio);
+    for (let x = 0; x < count; x++) {
+      const s0 = Math.max(0, start + x * spp);
+      const s1 = Math.min(len, start + (x + 1) * spp);
+      if (s1 <= s0) continue;
+      let mn = 1, mx = -1;
+      if (lvl) {
+        const i0 = Math.floor(s0 / level);
+        const i1 = Math.min(lvl.mins.length, Math.max(i0 + 1, Math.floor(s1 / level)));
+        for (let i = i0; i < i1; i++) {
+          if (lvl.mins[i] < mn) mn = lvl.mins[i];
+          if (lvl.maxs[i] > mx) mx = lvl.maxs[i];
+        }
+      } else {
+        const j0 = Math.floor(s0);
+        const j1 = Math.min(len, Math.max(j0 + 1, Math.floor(s1)));
+        for (let j = j0; j < j1; j++) {
+          const v = data[j];
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
         }
       }
-    }
-
-    return this._computePeaksDirect(channelData, spp);
-  }
-
-  private _deriveFromLevel(level: PeakData, ratio: number): PeakData {
-    const numPeaks = Math.ceil(level.mins.length / ratio);
-    const mins = new Float32Array(numPeaks);
-    const maxs = new Float32Array(numPeaks);
-    for (let i = 0; i < numPeaks; i++) {
-      let mn = 1, mx = -1;
-      const start = i * ratio;
-      const end = Math.min(start + ratio, level.mins.length);
-      for (let j = start; j < end; j++) {
-        if (level.mins[j] < mn) mn = level.mins[j];
-        if (level.maxs[j] > mx) mx = level.maxs[j];
-      }
-      mins[i] = mn; maxs[i] = mx;
-    }
-    return { mins, maxs };
-  }
-
-  private _computePeaksDirect(channelData: Float32Array, spp: number): PeakData {
-    const numPeaks = Math.ceil(channelData.length / spp);
-    const mins = new Float32Array(numPeaks);
-    const maxs = new Float32Array(numPeaks);
-    for (let i = 0; i < numPeaks; i++) {
-      const start = i * spp;
-      const end = Math.min(start + spp, channelData.length);
-      let mn = 1, mx = -1;
-      for (let j = start; j < end; j++) {
-        if (channelData[j] < mn) mn = channelData[j];
-        if (channelData[j] > mx) mx = channelData[j];
-      }
-      mins[i] = mn; maxs[i] = mx;
+      if (mn <= mx) { mins[x] = mn; maxs[x] = mx; }
     }
     return { mins, maxs };
   }
@@ -160,9 +151,12 @@ export class WaveformRenderer {
     this.ctx.clearRect(0, 0, w, h);
     const channelHeight = h / numChannels;
 
+    // Only the visible columns: cost depends on the canvas width, not the file length
+    const total = this.audioEngine.totalSamples;
+    const count = Math.max(0, Math.min(Math.ceil(w) + 1, Math.ceil((total - scrollSamples) / spp)));
+
     for (let ch = 0; ch < numChannels; ch++) {
-      const channelData = this.audioEngine.getChannelData(ch);
-      const peaks = this._getPeaks(channelData, spp, ch);
+      const peaks = this.columnPeaks(ch, scrollSamples, spp, count);
       const yOffset = ch * channelHeight;
       const centerY = yOffset + channelHeight / 2;
 
@@ -174,9 +168,9 @@ export class WaveformRenderer {
       this.ctx.lineTo(w, centerY);
       this.ctx.stroke();
 
-      const startPeak = Math.floor(scrollSamples / spp);
-      const endPeak = Math.min(startPeak + w + 2, peaks.mins.length);
-      const subPixelOffset = (scrollSamples / spp) - startPeak;
+      const startPeak = 0;
+      const endPeak = count;
+      const subPixelOffset = 0;
 
       this.ctx.fillStyle = tc.waveformFill;
       this.ctx.beginPath();

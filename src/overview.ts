@@ -117,41 +117,17 @@ export class OverviewRenderer {
     return off;
   }
 
-  /** Per-pixel min/max over all channels, from the waveform mipmaps when available. */
+  /** Per-pixel min/max over all channels (from the waveform's peak cache). */
   private _peaks(w: number): { mins: Float32Array; maxs: Float32Array } {
-    const mins = new Float32Array(w).fill(1);
-    const maxs = new Float32Array(w).fill(-1);
-    const total = this.audioEngine.totalSamples;
-    const spp = total / Math.max(1, w);
-
+    const mins = new Float32Array(w);
+    const maxs = new Float32Array(w);
+    const spp = this.audioEngine.totalSamples / Math.max(1, w);
     for (let ch = 0; ch < this.audioEngine.channels; ch++) {
-      let level = 2;
-      while (level * 2 <= spp && level < 65536) level *= 2;
-      const lvl = spp >= 2 ? this.waveform._mipmaps[ch]?.[level] : undefined;
-      if (lvl) {
-        const ratio = spp / level;
-        for (let x = 0; x < w; x++) {
-          const i0 = Math.floor(x * ratio);
-          const i1 = Math.min(lvl.mins.length, Math.max(i0 + 1, Math.floor((x + 1) * ratio)));
-          for (let i = i0; i < i1; i++) {
-            if (lvl.mins[i] < mins[x]) mins[x] = lvl.mins[i];
-            if (lvl.maxs[i] > maxs[x]) maxs[x] = lvl.maxs[i];
-          }
-        }
-      } else {
-        const data = this.audioEngine.getChannelData(ch);
-        for (let x = 0; x < w; x++) {
-          const i0 = Math.floor(x * spp);
-          const i1 = Math.min(data.length, Math.max(i0 + 1, Math.floor((x + 1) * spp)));
-          for (let i = i0; i < i1; i++) {
-            if (data[i] < mins[x]) mins[x] = data[i];
-            if (data[i] > maxs[x]) maxs[x] = data[i];
-          }
-        }
+      const p = this.waveform.columnPeaks(ch, 0, spp, w);
+      for (let x = 0; x < w; x++) {
+        if (ch === 0 || p.mins[x] < mins[x]) mins[x] = p.mins[x];
+        if (ch === 0 || p.maxs[x] > maxs[x]) maxs[x] = p.maxs[x];
       }
-    }
-    for (let x = 0; x < w; x++) {
-      if (mins[x] > maxs[x]) { mins[x] = 0; maxs[x] = 0; }  // no samples under this pixel
     }
     return { mins, maxs };
   }

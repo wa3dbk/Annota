@@ -227,6 +227,15 @@ function updateSizes(): void {
 }
 
 // ===== Rendering =====
+// Wheel/trackpad and drag events can fire many times per frame: redraw at most
+// once per animation frame for those.
+let redrawPending = false;
+function requestRedraw(): void {
+  if (redrawPending) return;
+  redrawPending = true;
+  requestAnimationFrame(() => { redrawPending = false; redrawAll(); });
+}
+
 function redrawAll(): void {
   timeRuler.draw();
 
@@ -3516,7 +3525,7 @@ function onPanMove(e: MouseEvent): void {
     document.body.classList.add('panning');
   }
   viewport.setScrollSamples(panState.startScroll - dx * viewport.samplesPerPixel);
-  redrawAll();
+  requestRedraw();
 }
 
 function onPanEnd(): void {
@@ -3618,7 +3627,7 @@ function handleWheel(e: WheelEvent): void {
   } else {
     viewport.scrollByPixels(e.deltaY > 0 ? 50 : -50);
   }
-  redrawAll();
+  requestRedraw();
 }
 
 dom.trackContainer.addEventListener('wheel', handleWheel, { passive: false });
@@ -3649,7 +3658,7 @@ document.addEventListener('mousemove', (e) => {
   const W = dom.scrollbarTrack.offsetWidth;
   if (W <= 0) return;
   viewport.setScrollSamples(scrollbarDragScroll + ((e.clientX - scrollbarDragStart) / W) * viewport.totalSamples);
-  redrawAll();
+  requestRedraw();
 });
 
 document.addEventListener('mouseup', () => { scrollbarDragging = false; });
