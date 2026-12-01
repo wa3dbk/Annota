@@ -84,7 +84,8 @@ npm run typecheck
 ### Segment Track (Annotations)
 - **Create segments**: right-click the segment track → **+ Create Segment** (or Ctrl+B). Uses the time selection if there is one, otherwise a default length at the click position; speaker/channel/label are copied from the neighbouring segment and the text editor opens. Clicking empty space never creates a segment (it moves the cursor / selects a time range)
 - **Speaker names**: shown under each segment's text; toggle with **Show speaker names** in the segment track header. Hover a segment for its speaker and full text
-- **Edit text**: Double-click a segment to rename it
+- **Full transcripts at a glance**: segment text wraps onto as many lines as needed (right-aligned for Arabic/Hebrew); the segment track grows to fit the longest text at the current zoom (up to half the tracks area; resizing it by hand turns this off until the next file)
+- **Edit text**: Double-click a segment to edit it in place (Enter saves, Escape cancels)
 - **Categories**: Assign segments to categories (speech, noise, music, silence, other)
 - **Speaker system**: Assign speakers to segments with color-coded badges (8-color palette)
 - **Speaker management**: Add, remove, rename, recolor, and merge speakers via a dedicated dialog

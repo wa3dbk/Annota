@@ -39,7 +39,7 @@ export interface DOMRefs {
   selectionCanvas: HTMLCanvasElement;
   cursorCanvas: HTMLCanvasElement;
   segmentCanvas: HTMLCanvasElement;
-  segmentEditor: HTMLInputElement;
+  segmentEditor: HTMLTextAreaElement;
   dbScaleCanvas: HTMLCanvasElement;
   freqScaleCanvas: HTMLCanvasElement;
 
@@ -50,6 +50,7 @@ export interface DOMRefs {
   scrollbarTrack: HTMLElement;
   scrollbarThumb: HTMLElement;
   overviewCanvas: HTMLCanvasElement;
+  segmentRow: HTMLElement;
 
   statusRate: HTMLElement;
   statusChannels: HTMLElement;
@@ -218,7 +219,7 @@ export function getDOMRefs(): DOMRefs {
     selectionCanvas: $('#selection-canvas') as HTMLCanvasElement,
     cursorCanvas: $('#cursor-canvas') as HTMLCanvasElement,
     segmentCanvas: $('#segment-canvas') as HTMLCanvasElement,
-    segmentEditor: $('#segment-editor') as HTMLInputElement,
+    segmentEditor: $('#segment-editor') as HTMLTextAreaElement,
     dbScaleCanvas: $('#db-scale-canvas') as HTMLCanvasElement,
     freqScaleCanvas: $('#freq-scale-canvas') as HTMLCanvasElement,
 
@@ -229,6 +230,7 @@ export function getDOMRefs(): DOMRefs {
     scrollbarTrack: $('#scrollbar-track') as HTMLElement,
     scrollbarThumb: $('#scrollbar-thumb') as HTMLElement,
     overviewCanvas: $('#overview-canvas') as HTMLCanvasElement,
+    segmentRow: $('#segment-row') as HTMLElement,
 
     statusRate: $('#status-rate') as HTMLElement,
     statusChannels: $('#status-channels') as HTMLElement,

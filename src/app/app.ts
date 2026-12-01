@@ -139,6 +139,25 @@ function snapTime(time: number): number {
   return Math.round(time / interval) * interval;
 }
 
+// ===== Segment row height =====
+// The segment row grows/shrinks so every segment's full (wrapped) text is
+// visible, up to half of the tracks area. Resizing it by hand turns this off
+// until the next file is loaded.
+let segmentRowManualHeight = false;
+const SEGMENT_ROW_MIN = 80;
+
+function autoFitSegmentRow(): boolean {
+  if (segmentRowManualHeight || !isLoaded) return false;
+  const cap = Math.max(SEGMENT_ROW_MIN, Math.floor(dom.tracksArea.clientHeight * 0.5));
+  const want = clamp(Math.ceil(segmentTrack.requiredHeight()), SEGMENT_ROW_MIN, cap);
+  const row = dom.segmentRow;
+  const current = row.getBoundingClientRect().height;
+  if (row.style.flex === 'none' && Math.abs(current - want) < 2) return false;
+  row.style.flex = 'none';
+  row.style.height = want + 'px';
+  return true;
+}
+
 // ===== Track Resize Handles =====
 function addResizeHandle(row: HTMLElement): void {
   const handle = document.createElement('div');
@@ -156,6 +175,7 @@ function addResizeHandle(row: HTMLElement): void {
   };
 
   const onMouseUp = () => {
+    if (row === dom.segmentRow) segmentRowManualHeight = true;  // stop auto-fitting it
     handle.classList.remove('active');
     document.removeEventListener('mousemove', onMouseMove);
     document.removeEventListener('mouseup', onMouseUp);
@@ -233,6 +253,9 @@ function redrawAll(): void {
   updateStatusBar();
   updateEditButtons();
   updateUndoButtons();
+
+  // Height depends on zoom, width and texts (not scroll); re-layout only on change
+  if (autoFitSegmentRow()) updateSizes();
 }
 
 function drawAxisOverlays(): void {
@@ -690,6 +713,7 @@ dom.sessionFileInput.addEventListener('change', () => {
 const INITIAL_VIEW_SECONDS = 20;
 
 function onBufferReady(): void {
+  segmentRowManualHeight = false;
   viewport.setAudioParams(audioEngine.sampleRate, audioEngine.totalSamples);
   viewport.zoomToDuration(INITIAL_VIEW_SECONDS);
   waveformRenderer.clearCache();

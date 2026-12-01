@@ -18,7 +18,7 @@ interface HitResult {
 export class SegmentTrack {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D | null = null;
-  editorInput: HTMLInputElement;
+  editorInput: HTMLTextAreaElement;
   viewport: Viewport;
   speakerManager: SpeakerManager;
 
@@ -38,8 +38,12 @@ export class SegmentTrack {
   static readonly DRAG_THRESHOLD_PX = 3;
 
   height: number = 80;
-  BADGE_HEIGHT: number = 22;
   BADGE_Y: number = 6;
+  BADGE_PAD_Y: number = 4;
+  LINE_HEIGHT: number = 16;
+  PAD_X: number = 6;
+  TEXT_FONT: string = '12px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "Noto Sans Arabic", sans-serif';
+  private _wrapCache: Map<string, string[]> = new Map();
   HANDLE_WIDTH: number = 6;
 
   _isEditing: boolean = false;
@@ -60,7 +64,7 @@ export class SegmentTrack {
   filterCategory: string = '';
   private _colors: ThemeColors | null = null;
 
-  constructor(canvas: HTMLCanvasElement, editorInput: HTMLInputElement, viewport: Viewport, speakerManager: SpeakerManager) {
+  constructor(canvas: HTMLCanvasElement, editorInput: HTMLTextAreaElement, viewport: Viewport, speakerManager: SpeakerManager) {
     this.canvas = canvas;
     this.editorInput = editorInput;
     this.viewport = viewport;
@@ -425,29 +429,43 @@ export class SegmentTrack {
     this._editingSegmentId = segment.id;
     this.selectedSegmentId = segment.id;
 
+    // Textarea laid over the badge: same width (at least 240px), grows with the text
     const input = this.editorInput;
     input.value = segment.text;
     input.style.display = 'block';
 
     const x1 = this.viewport.timeToPixel(segment.start);
     const x2 = this.viewport.timeToPixel(segment.end);
-    const left = (x1 + x2) / 2 - 60;
-    input.style.left = Math.max(2, left) + 'px';
-    input.style.top = (this.BADGE_Y + this.BADGE_HEIGHT + 4) + 'px';
-    input.style.width = Math.min(200, Math.max(120, x2 - x1 - 20)) + 'px';
+    const width = Math.max(240, x2 - x1);
+    const maxLeft = Math.max(2, this.viewport.canvasWidth - width - 2);
+    input.style.left = Math.min(Math.max(2, x1), maxLeft) + 'px';
+    input.style.top = this.BADGE_Y + 'px';
+    input.style.width = width + 'px';
+    const autosize = () => {
+      // Grow with the text, but scroll inside if it would leave the track
+      const maxH = Math.max(this.LINE_HEIGHT + 10, this.height - this.BADGE_Y - 2);
+      input.style.height = 'auto';
+      const need = input.scrollHeight;
+      input.style.height = Math.min(need, maxH) + 'px';
+      input.style.overflowY = need > maxH ? 'auto' : 'hidden';
+    };
+    autosize();
+    input.addEventListener('input', autosize);
 
     input.focus();
     input.select();
 
     const finish = () => {
-      segment.text = input.value.trim();  // empty text is valid (e.g. STM non-speech)
+      segment.text = input.value.replace(/\s+/g, ' ').trim();  // empty text is valid (e.g. STM non-speech)
       input.style.display = 'none';
       this._isEditing = false;
       this._editingSegmentId = null;
       input.removeEventListener('blur', finish);
       input.removeEventListener('keydown', onKey);
+      input.removeEventListener('input', autosize);
     };
 
+    // Enter saves (segment text is one line; it only wraps for display)
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Enter') { e.preventDefault(); finish(); }
       else if (e.key === 'Escape') { e.preventDefault(); input.value = segment.text; finish(); }
@@ -487,20 +505,109 @@ export class SegmentTrack {
     }
   }
 
-  private _drawSegment(seg: Segment, isSelected: boolean, isHovered: boolean, isEditing: boolean): void {
+  // ----- Text layout (multi-line, wrapped to the segment width) -----
+
+  /** Badge geometry for a segment at the current zoom. */
+  private _layout(seg: Segment): { minX: number; maxX: number; textX0: number; textW: number; lines: string[]; rtl: boolean } {
     const x1 = this.viewport.timeToPixel(seg.start);
     const x2 = this.viewport.timeToPixel(seg.end);
+    const minX = Math.min(x1, x2);
+    const maxX = Math.max(x1, x2);
+    let textX0 = minX + this.PAD_X;
+    if (!this.speakerManager.enabled && this.categories[seg.category] && seg.category !== 'other') {
+      textX0 += 12;  // category dot
+    }
+    const textW = maxX - this.PAD_X - textX0;
+    const lines = textW > 10 ? this._wrap(seg.text, textW) : [];
+    return { minX, maxX, textX0, textW, lines, rtl: SegmentTrack.isRtl(seg.text) };
+  }
+
+  /** Direction of the first strong character (Hebrew/Arabic ranges = RTL). */
+  static isRtl(text: string): boolean {
+    const m = /[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF]|[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.exec(text);
+    return !!m && /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(m[0]);
+  }
+
+  /** Greedy word wrap (long words are broken by character); cached per text and width. */
+  private _wrap(text: string, width: number): string[] {
+    const w = Math.floor(width);
+    const key = w + '\u0000' + text;
+    const hit = this._wrapCache.get(key);
+    if (hit) return hit;
+    const ctx = this.ctx;
+    if (!ctx) return text ? [text] : [];
+    ctx.font = this.TEXT_FONT;
+    const fits = (t: string) => ctx.measureText(t).width <= w;
+    const lines: string[] = [];
+    let line = '';
+    for (const word of text.split(/\s+/).filter(Boolean)) {
+      const candidate = line ? line + ' ' + word : word;
+      if (fits(candidate)) { line = candidate; continue; }
+      if (line) lines.push(line);
+      if (fits(word)) { line = word; continue; }
+      // Word wider than the badge: break it by characters
+      let chunk = '';
+      for (const ch of word) {
+        if (chunk && !fits(chunk + ch)) { lines.push(chunk); chunk = ''; }
+        chunk += ch;
+      }
+      line = chunk;
+    }
+    if (line) lines.push(line);
+    if (this._wrapCache.size > 20000) this._wrapCache.clear();
+    this._wrapCache.set(key, lines);
+    return lines;
+  }
+
+  private _badgeHeight(lineCount: number): number {
+    return Math.max(1, lineCount) * this.LINE_HEIGHT + 2 * this.BADGE_PAD_Y;
+  }
+
+  /** Space under the badge: speaker name line (if shown) plus a margin. */
+  private _belowBadge(): number {
+    return (this.showSpeakerLabels && this.speakerManager.enabled ? 16 : 0) + 8;
+  }
+
+  /** Lines that fit in the track's current height. */
+  private _maxLines(): number {
+    const avail = this.height - this.BADGE_Y - 2 * this.BADGE_PAD_Y - this._belowBadge();
+    return Math.max(1, Math.floor(avail / this.LINE_HEIGHT));
+  }
+
+  /**
+   * Track height needed to show every segment's full text at the current zoom
+   * (independent of scroll position, so it does not change while scrolling).
+   */
+  requiredHeight(): number {
+    if (!this.ctx) return this.height;
+    let maxLines = 1;
+    for (const seg of this.segments) {
+      const n = this._layout(seg).lines.length;
+      if (n > maxLines) maxLines = n;
+    }
+    return this.BADGE_Y + this._badgeHeight(maxLines) + 2 + this._belowBadge();
+  }
+
+  private _drawSegment(seg: Segment, isSelected: boolean, isHovered: boolean, isEditing: boolean): void {
     const { canvasWidth: w } = this.viewport;
-    if (x2 < -10 || x1 > w + 10) return;
+    const lay = this._layout(seg);
+    const { minX, maxX } = lay;
+    if (maxX < -10 || minX > w + 10) return;
 
     const h = this.height;
     const color = this._getSegmentColor(seg);
     const baseAlpha = this.ctx!.globalAlpha;
     const alpha = isHovered ? 0.9 : 0.7;
 
-    const minX = Math.min(x1, x2);
-    const maxX = Math.max(x1, x2);
-    const regionTop = this.BADGE_Y + this.BADGE_HEIGHT + 2;
+    // Lines that fit; the last visible one gets an ellipsis if text is cut
+    let lines = lay.lines;
+    const maxLines = this._maxLines();
+    if (lines.length > maxLines) {
+      lines = lines.slice(0, maxLines);
+      lines[maxLines - 1] = this._ellipsize(lines[maxLines - 1], lay.textW);
+    }
+    const bh = this._badgeHeight(lines.length);
+    const regionTop = this.BADGE_Y + bh + 2;
 
     // Region fill
     this.ctx!.globalAlpha = baseAlpha * alpha * 0.15;
@@ -523,18 +630,26 @@ export class SegmentTrack {
 
     this.ctx!.globalAlpha = baseAlpha;
 
-    // Badge with the text, speaker name underneath
+    // Badge with the full text, speaker name underneath
     if (!isEditing) {
-      this._drawSegmentBadge(seg, minX, maxX, color, isSelected);
+      this._drawSegmentBadge(seg, lay, lines, bh, color, isSelected);
     }
     if (this.showSpeakerLabels && this.speakerManager.enabled && seg.speakerId) {
       this._drawSpeakerName(seg.speakerId, minX, maxX, regionTop);
     }
   }
 
+  private _ellipsize(line: string, width: number): string {
+    const ctx = this.ctx!;
+    ctx.font = this.TEXT_FONT;
+    let t = line;
+    while (t && ctx.measureText(t + '…').width > width) t = t.slice(0, -1);
+    return t + '…';
+  }
+
   private _drawSpeakerName(speakerId: string, minX: number, maxX: number, regionTop: number): void {
     const ctx = this.ctx!;
-    const padX = 6;
+    const padX = this.PAD_X;
     const avail = maxX - minX - 2 * padX;
     if (avail < 12 || this.height - regionTop < 14) return;
     ctx.save();
@@ -549,67 +664,53 @@ export class SegmentTrack {
     ctx.restore();
   }
 
-  private _drawSegmentBadge(seg: Segment, minX: number, maxX: number, color: string, isSelected: boolean): void {
+  private _drawSegmentBadge(
+    seg: Segment,
+    lay: { minX: number; maxX: number; textX0: number; textW: number; rtl: boolean },
+    lines: string[], bh: number, color: string, isSelected: boolean,
+  ): void {
     const ctx = this.ctx!;
-    const badgeWidth = maxX - minX;
-    if (badgeWidth < 8) return;
-
+    const { minX, maxX } = lay;
+    if (maxX - minX < 8) return;
     const y = this.BADGE_Y;
-    const bh = this.BADGE_HEIGHT;
-    const padX = 6;
 
     // Badge background
     const prevAlpha = ctx.globalAlpha;
     ctx.globalAlpha = Math.min(prevAlpha, 0.95);
-    const bgColor = this._colors
+    ctx.fillStyle = this._colors
       ? (isSelected ? this._colors.segmentBadgeBgSelected : this._colors.segmentBadgeBg)
       : (isSelected ? '#fff7ed' : '#ffffff');
-    ctx.fillStyle = bgColor;
     ctx.strokeStyle = color;
     ctx.lineWidth = 1;
-
-    const r = 4;
     ctx.beginPath();
-    ctx.moveTo(minX + r, y);
-    ctx.lineTo(maxX - r, y);
-    ctx.arcTo(maxX, y, maxX, y + r, r);
-    ctx.lineTo(maxX, y + bh - r);
-    ctx.arcTo(maxX, y + bh, maxX - r, y + bh, r);
-    ctx.lineTo(minX + r, y + bh);
-    ctx.arcTo(minX, y + bh, minX, y + bh - r, r);
-    ctx.lineTo(minX, y + r);
-    ctx.arcTo(minX, y, minX + r, y, r);
-    ctx.closePath();
+    ctx.roundRect(minX, y, maxX - minX, bh, 4);
     ctx.fill();
     ctx.stroke();
 
-    // The speaker name is drawn under the badge (_drawSpeakerName), not in it
-    let textStart = minX + padX;
-    if (!this.speakerManager.enabled) {
-      // Category dot when speakers disabled
+    // Category dot when speakers are disabled
+    if (lay.textX0 > minX + this.PAD_X) {
       const cat = this.categories[seg.category];
-      if (cat && seg.category !== 'other') {
-        ctx.fillStyle = cat.color;
-        ctx.beginPath();
-        ctx.arc(minX + padX + 4, y + bh / 2, 3, 0, Math.PI * 2);
-        ctx.fill();
-        textStart = minX + padX + 12;
-      }
+      ctx.fillStyle = cat.color;
+      ctx.beginPath();
+      ctx.arc(minX + this.PAD_X + 4, y + this.BADGE_PAD_Y + this.LINE_HEIGHT / 2, 3, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    // Segment text (clipped to badge width)
-    const availWidth = maxX - textStart - padX;
-    if (availWidth > 10) {
-      ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
-      ctx.fillStyle = this._colors ? this._colors.segmentText : color;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-
+    // Text, one wrapped line per row; RTL text is right-aligned
+    if (lines.length && lay.textW > 10) {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(textStart, y, availWidth, bh);
+      ctx.rect(lay.textX0, y, lay.textW, bh);
       ctx.clip();
-      ctx.fillText(seg.text, textStart, y + bh / 2);
+      ctx.font = this.TEXT_FONT;
+      ctx.fillStyle = this._colors ? this._colors.segmentText : color;
+      ctx.textBaseline = 'middle';
+      ctx.direction = lay.rtl ? 'rtl' : 'ltr';
+      ctx.textAlign = lay.rtl ? 'right' : 'left';
+      const x = lay.rtl ? lay.textX0 + lay.textW : lay.textX0;
+      lines.forEach((line, i) => {
+        ctx.fillText(line, x, y + this.BADGE_PAD_Y + i * this.LINE_HEIGHT + this.LINE_HEIGHT / 2);
+      });
       ctx.restore();
     }
 

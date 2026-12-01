@@ -574,15 +574,20 @@ html, body {
 .segment-editor {
   position: absolute;
   z-index: 20;
-  padding: 2px 6px;
-  border: 1px solid var(--segment-border);
+  box-sizing: border-box;
+  padding: 4px 6px;
+  border: 1px solid var(--accent);
   border-radius: 4px;
   background: var(--bg-surface);
   color: var(--segment-text);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 16px;
   font-family: var(--font);
   outline: none;
   min-width: 60px;
+  resize: none;
+  overflow: hidden;
+  white-space: pre-wrap;
   box-shadow: var(--shadow-md);
 }
 
