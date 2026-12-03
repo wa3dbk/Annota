@@ -144,17 +144,22 @@ function snapTime(time: number): number {
 // visible, up to half of the tracks area. Resizing it by hand turns this off
 // until the next file is loaded.
 let segmentRowManualHeight = false;
+// Height last applied by auto-fit. Tracked here rather than read back from the
+// style: browsers serialize flex 'none' as '0 0 auto', so a style check never
+// matched and redrawAll -> updateSizes -> redrawAll recursed forever.
+let segmentRowAppliedHeight = -1;
+let autoFitInProgress = false;
 const SEGMENT_ROW_MIN = 80;
 
 function autoFitSegmentRow(): boolean {
-  if (segmentRowManualHeight || !isLoaded) return false;
+  if (segmentRowManualHeight || !isLoaded || autoFitInProgress) return false;
   const cap = Math.max(SEGMENT_ROW_MIN, Math.floor(dom.tracksArea.clientHeight * 0.5));
   const want = clamp(Math.ceil(segmentTrack.requiredHeight()), SEGMENT_ROW_MIN, cap);
+  if (Math.abs(segmentRowAppliedHeight - want) < 2) return false;
   const row = dom.segmentRow;
-  const current = row.getBoundingClientRect().height;
-  if (row.style.flex === 'none' && Math.abs(current - want) < 2) return false;
   row.style.flex = 'none';
   row.style.height = want + 'px';
+  segmentRowAppliedHeight = want;
   return true;
 }
 
@@ -263,8 +268,12 @@ function redrawAll(): void {
   updateEditButtons();
   updateUndoButtons();
 
-  // Height depends on zoom, width and texts (not scroll); re-layout only on change
-  if (autoFitSegmentRow()) updateSizes();
+  // Height depends on zoom, width and texts (not scroll); re-layout only on
+  // change, and at most one nested layout pass (no recursion).
+  if (autoFitSegmentRow()) {
+    autoFitInProgress = true;
+    try { updateSizes(); } finally { autoFitInProgress = false; }
+  }
 }
 
 function drawAxisOverlays(): void {
@@ -723,6 +732,7 @@ const INITIAL_VIEW_SECONDS = 20;
 
 function onBufferReady(): void {
   segmentRowManualHeight = false;
+  segmentRowAppliedHeight = -1;
   viewport.setAudioParams(audioEngine.sampleRate, audioEngine.totalSamples);
   viewport.zoomToDuration(INITIAL_VIEW_SECONDS);
   waveformRenderer.clearCache();
